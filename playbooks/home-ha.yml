@@ -6,6 +6,8 @@
   vars_files: [/etc/digitalhouses/pve.yml]
   vars:
     site_id: "{{ lookup('ansible.builtin.file', '/etc/digitalhouses/site-id') | trim }}"
+    home100_action: "{{ DH_HOME100_ACTION | default('update', true) }}"
+    home100_target: "{{ DH_HOME100_TARGET | default('home', true) }}"
   tasks:
     - name: Require HOME and existing provisioning credential
       ansible.builtin.assert:
@@ -15,6 +17,14 @@
           - DH_GITHUB_PROVISION_TOKEN | default('', true) | length > 0
         fail_msg: HOME100_HOME_OR_TASK05_REQUIRED
       no_log: true
+
+    - name: Require supported HOME lifecycle and test target
+      ansible.builtin.assert:
+        that:
+          - home100_action in ['create', 'update']
+          - home100_target in ['home', 'test']
+          - home100_target != 'test' or site_id == 'serzhan-home'
+        fail_msg: HOME100_INVALID_ACTION_OR_TARGET
 
     - name: Read canonical site declaration
       ansible.builtin.uri:
@@ -42,7 +52,7 @@
     - name: Register existing HOME PVE using pinned SSH identity
       ansible.builtin.add_host:
         name: home100_pve
-        groups: home100_managed
+        groups: "{{ ['home100_managed', 'home100_production'] if home100_target == 'home' else ['home100_managed'] }}"
         ansible_host: "{{ pve.ipv4 }}"
         ansible_user: root
         ansible_connection: ssh
@@ -52,11 +62,22 @@
           -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
           -o UserKnownHostsFile=/var/lib/semaphore/.ssh/known_hosts
         home100_owner: "{{ site.owner_slug }}"
+        home100_action: "{{ home100_action }}"
+        home100_target: "{{ home100_target }}"
+        home100_ha_ip: "{{ pve.ipv4.rsplit('.', 1)[0] ~ '.222' }}"
         home100_media_ip: "{{ pve.ipv4.rsplit('.', 1)[0] ~ '.223' }}"
       changed_when: false
 
-- name: "100 | Configure native HAOS backup storage"
+- name: "100 | Create HAOS VM from official stable image"
   hosts: home100_managed
+  gather_facts: false
+  tasks:
+    - name: Install or verify isolated test HAOS or new HOME VM
+      ansible.builtin.include_tasks: ../tasks/home100-haos-create.yml
+      when: home100_action == 'create' or home100_target == 'test'
+
+- name: "100 | Configure native HAOS backup storage"
+  hosts: home100_production
   gather_facts: false
   vars:
     home100_mount_name: Backups
@@ -78,7 +99,6 @@
           --data-binary "@$payload" "http://$ip$2"
       fi
   tasks:
-    # Activity 1: installation of VM2222 is intentionally deferred.
     - name: Require existing HAOS and correct media VM
       ansible.builtin.command:
         argv: [qm, config, '2223']

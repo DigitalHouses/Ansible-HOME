@@ -1,8 +1,8 @@
 # Task 100 — HA HOME
 
-Activity 1: HAOS VM2222 installation is deferred. No VM creation, disk changes or guest restart is implemented.
+Activity 1: Create installs the official board-specific stable OVA image from Home Assistant with the published SHA256 digest. The target VMID must be absent; no guest is ever destroyed. HOME VM2222 receives the canonical .222 address, 2 vCPU, 4 GiB RAM, 64 GiB local-lvm, UEFI, QGA and autostart. TEST VM2299 is restricted to serzhan-home, 2 vCPU, 2 GiB RAM, 32 GiB local-lvm, DHCP, no passthrough or autostart. TEST never runs production backup storage tasks. Both verify actual HAOS network and HTTP onboarding. Create stops safely if insufficient host RAM; partial VM is preserved, never erased. Update never creates/resizes/disconnects disks. HAOS onboarding and restoring an existing HA configuration remain separate operator decisions.
 
-Activity 2: connect the existing authenticated media SMB share `Backups` to HAOS as native Supervisor backup storage. No Survey, no separate audit mode.
+Activity 2: connect the existing authenticated media SMB share `Backups` to HAOS as native Supervisor backup storage. Create / Update (Update default); explicit HOME / TEST target during isolated installation acceptance, no separate audit mode.
 
 - HOME PVE .220, HAOS VM2222, Media VM2223 / .223. The network prefix and canonical owner are resolved from the runner and private site declaration.
 - Reuse the existing owner_admin credential record on the media ZFS pool. No new accounts, passwords, services or exports. Secrets are not printed; Ansible no_log and QGA stdin protect the payload.

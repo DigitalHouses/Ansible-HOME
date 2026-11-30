@@ -1,0 +1,319 @@
+---
+# HOME 100 activity 1: no deletion, no installation script, no production
+# passthrough or storage configuration on the isolated test target.
+- name: Resolve exact HAOS VM parameters
+  ansible.builtin.set_fact:
+    home100_vmid: "{{ '2299' if home100_target == 'test' else '2222' }}"
+    home100_vm_name: "{{ 'haos-test' if home100_target == 'test' else 'haos-' ~ home100_owner ~ '-home' }}"
+    home100_vm_ram: "{{ 2048 if home100_target == 'test' else 4096 }}"
+    home100_vm_disk_gib: "{{ 32 if home100_target == 'test' else 64 }}"
+    home100_vm_onboot: "{{ '0' if home100_target == 'test' else '1' }}"
+    home100_vm_tag: "{{ 'dh-home100-test' if home100_target == 'test' else 'dh-home100' }}"
+
+- name: Read authoritative PVE guest inventory
+  ansible.builtin.slurp:
+    src: /etc/pve/.vmlist
+  register: home100_vmlist
+  changed_when: false
+
+- name: Determine whether selected VMID is already occupied
+  ansible.builtin.set_fact:
+    home100_vm_exists: "{{ home100_vmid | string in (home100_vmlist.content | b64decode | from_json).ids }}"
+
+- name: Require a free ID for Create or existing test VM for Update
+  ansible.builtin.assert:
+    that:
+      - home100_action != 'create' or not home100_vm_exists
+      - home100_action != 'update' or home100_vm_exists
+    fail_msg: HOME100_VMID_OCCUPIED_OR_MISSING (Create never replaces an existing guest; use Update for an existing VM)
+
+- name: Create only the selected absent VM
+  when: home100_action == 'create'
+  block:
+    - name: Check available host memory before installation
+      ansible.builtin.command:
+        argv: [awk, '/^MemAvailable:/ {print $2}', /proc/meminfo]
+      register: home100_mem
+      changed_when: false
+
+    - name: Require guest RAM and at least 512 MiB host headroom
+      ansible.builtin.assert:
+        that: home100_mem.stdout | int >= ((home100_vm_ram | int + 512) * 1024)
+        fail_msg: HOME100_HOST_MEMORY_INSUFFICIENT (no running guest will be stopped)
+
+    - name: Read local VM disk storage status
+      ansible.builtin.command:
+        argv: [pvesm, status, --storage, local-lvm]
+      register: home100_storage
+      changed_when: false
+
+    - name: Require active local-lvm storage
+      ansible.builtin.assert:
+        that:
+          - home100_storage.stdout_lines | select('match', '^local-lvm\\s+lvmthin\\s+active\\s+') | list | length == 1
+        fail_msg: HOME100_LOCAL_LVM_UNAVAILABLE
+
+    - name: Require free standard HOME address before a production Create
+      ansible.builtin.command:
+        argv: [arping, -D, -I, vmbr0, -c, '3', -w, '5', "{{ home100_ha_ip }}"]
+      changed_when: false
+      when: home100_target == 'home'
+
+    - name: Read official board-specific stable HAOS release
+      ansible.builtin.uri:
+        url: https://version.home-assistant.io/stable.json
+        return_content: true
+        timeout: 30
+      register: home100_stable
+      changed_when: false
+
+    - name: Resolve stable OVA version
+      ansible.builtin.set_fact:
+        home100_haos_version: "{{ home100_stable.json.hassos.ova }}"
+
+    - name: Require numeric stable OVA version
+      ansible.builtin.assert:
+        that: home100_haos_version is match('^[0-9]+\\.[0-9]+(\\.[0-9]+)?$')
+
+    - name: Fetch official HAOS release metadata
+      ansible.builtin.uri:
+        url: "https://api.github.com/repos/home-assistant/operating-system/releases/tags/{{ home100_haos_version }}"
+        return_content: true
+        headers:
+          Accept: application/vnd.github+json
+        timeout: 30
+      register: home100_release
+      changed_when: false
+
+    - name: Select exact OVA qcow2 image
+      ansible.builtin.set_fact:
+        home100_images: "{{ home100_release.json.assets | selectattr('name', 'equalto', 'haos_ova-' ~ home100_haos_version ~ '.qcow2.xz') | list }}"
+
+    - name: Require official image with published SHA256
+      ansible.builtin.assert:
+        that:
+          - not home100_release.json.draft
+          - not home100_release.json.prerelease
+          - home100_images | length == 1
+          - home100_images[0].digest is match('^sha256:[0-9a-f]{64}$')
+          - home100_images[0].browser_download_url == 'https://github.com/home-assistant/operating-system/releases/download/' ~ home100_haos_version ~ '/' ~ home100_images[0].name
+        fail_msg: HOME100_OFFICIAL_OVA_IMAGE_UNAVAILABLE
+
+    - name: Allocate temporary image workspace on local storage
+      ansible.builtin.tempfile:
+        state: directory
+        path: /var/lib/vz
+        prefix: dh-haos100-
+      register: home100_image_dir
+
+    - name: Download, verify and import native VM disk
+      block:
+        - name: Download official OVA image with SHA256 validation
+          ansible.builtin.get_url:
+            url: "{{ home100_images[0].browser_download_url }}"
+            dest: "{{ home100_image_dir.path }}/haos.qcow2.xz"
+            checksum: "{{ home100_images[0].digest }}"
+            mode: '0600'
+            timeout: 120
+
+        - name: Decompress image
+          ansible.builtin.command:
+            argv: [xz, --decompress, --keep, "{{ home100_image_dir.path }}/haos.qcow2.xz"]
+            creates: "{{ home100_image_dir.path }}/haos.qcow2"
+
+        - name: Validate source disk image
+          ansible.builtin.command:
+            argv: [qemu-img, check, -f, qcow2, "{{ home100_image_dir.path }}/haos.qcow2"]
+          changed_when: false
+
+        - name: Read source disk size
+          ansible.builtin.command:
+            argv: [qemu-img, info, --output=json, "{{ home100_image_dir.path }}/haos.qcow2"]
+          register: home100_image_info
+          changed_when: false
+
+        - name: Require standalone qcow2 within selected disk size
+          ansible.builtin.assert:
+            that:
+              - (home100_image_info.stdout | from_json).format == 'qcow2'
+              - "'backing-filename' not in (home100_image_info.stdout | from_json)"
+              - (home100_image_info.stdout | from_json)['virtual-size'] | int <= (home100_vm_disk_gib | int * 1073741824)
+
+        - name: Create new HAOS VM with UEFI and a unique MAC
+          ansible.builtin.command:
+            argv:
+              - qm
+              - create
+              - "{{ home100_vmid }}"
+              - --name
+              - "{{ home100_vm_name }}"
+              - --tags
+              - "{{ home100_vm_tag }}"
+              - --machine
+              - q35
+              - --bios
+              - ovmf
+              - --ostype
+              - l26
+              - --cpu
+              - host
+              - --cores
+              - '2'
+              - --memory
+              - "{{ home100_vm_ram }}"
+              - --balloon
+              - '0'
+              - --scsihw
+              - virtio-scsi-single
+              - --efidisk0
+              - local-lvm:0,efitype=4m,pre-enrolled-keys=0
+              - --net0
+              - virtio,bridge=vmbr0
+              - --agent
+              - enabled=1
+              - --onboot
+              - "{{ home100_vm_onboot }}"
+              - --serial0
+              - socket
+              - --tablet
+              - '0'
+          changed_when: true
+
+        - name: Import verified HAOS system disk directly into scsi0
+          ansible.builtin.command:
+            argv: [qm, disk, import, "{{ home100_vmid }}", "{{ home100_image_dir.path }}/haos.qcow2", local-lvm, --format, raw, --target-disk, scsi0]
+          changed_when: true
+
+        - name: Grow only the newly imported system disk
+          ansible.builtin.command:
+            argv: [qm, disk, resize, "{{ home100_vmid }}", scsi0, "{{ home100_vm_disk_gib }}G"]
+          when: (home100_image_info.stdout | from_json)['virtual-size'] | int < (home100_vm_disk_gib | int * 1073741824)
+          changed_when: true
+
+        - name: Set boot order on the new VM
+          ansible.builtin.command:
+            argv: [qm, set, "{{ home100_vmid }}", --boot, order=scsi0]
+          changed_when: true
+
+        - name: Recheck host memory before boot
+          ansible.builtin.command:
+            argv: [awk, '/^MemAvailable:/ {print $2}', /proc/meminfo]
+          register: home100_mem_boot
+          changed_when: false
+
+        - name: Refuse boot when available RAM is too low
+          ansible.builtin.assert:
+            that: home100_mem_boot.stdout | int >= ((home100_vm_ram | int + 512) * 1024)
+            fail_msg: HOME100_VM_CREATED_BUT_INSUFFICIENT_RAM_TO_BOOT (VM preserved)
+
+        - name: Boot the newly created VM
+          ansible.builtin.command:
+            argv: [qm, start, "{{ home100_vmid }}"]
+          changed_when: true
+
+      always:
+        - name: Remove only this run's temporary downloaded image
+          ansible.builtin.file:
+            path: "{{ home100_image_dir.path }}"
+            state: absent
+
+- name: Read selected VM configuration
+  ansible.builtin.command:
+    argv: [qm, config, "{{ home100_vmid }}"]
+  register: home100_vm_config
+  changed_when: false
+
+- name: Verify correct new or test VM identity
+  ansible.builtin.assert:
+    that:
+      - "'name: ' ~ home100_vm_name in home100_vm_config.stdout_lines"
+      - home100_vm_config.stdout is search('(?m)^tags: .*' ~ home100_vm_tag)
+      - home100_vm_config.stdout is search('(?m)^scsi0: local-lvm:')
+      - home100_target != 'test' or 'onboot: 0' in home100_vm_config.stdout_lines
+    fail_msg: HOME100_VM_IDENTITY_OR_DISK_MISMATCH
+
+- name: Wait for HAOS QEMU guest agent and native network API
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ home100_vmid }}", --timeout, '15', --, /usr/bin/ha, network, info, --raw-json]
+  register: home100_net
+  changed_when: false
+  until: >-
+    home100_net.rc == 0 and (home100_net.stdout | from_json).exitcode | default(1) == 0 and
+    ((home100_net.stdout | from_json)['out-data'] | from_json).result == 'ok' and
+    (((home100_net.stdout | from_json)['out-data'] | from_json).data.interfaces
+      | selectattr('primary', 'equalto', true) | list | length == 1)
+  retries: 60
+  delay: 5
+
+- name: Resolve primary HAOS LAN interface
+  ansible.builtin.set_fact:
+    home100_primary: "{{ ((home100_net.stdout | from_json)['out-data'] | from_json).data.interfaces | selectattr('primary', 'equalto', true) | first }}"
+
+- name: Set canonical production IP only during production Create
+  when: home100_target == 'home' and home100_action == 'create'
+  block:
+    - name: Read actual PVE default LAN route
+      ansible.builtin.command:
+        argv: [ip, -j, route, show, default, dev, vmbr0]
+      register: home100_route
+      changed_when: false
+
+    - name: Require observed default gateway and DNS from DHCP
+      ansible.builtin.assert:
+        that:
+          - home100_route.stdout | from_json | length == 1
+          - home100_primary.ipv4.nameservers | length > 0
+
+    - name: Set HAOS native static IPv4 using observed gateway and DNS
+      ansible.builtin.command:
+        argv: >-
+          {{ ['qm', 'guest', 'exec', home100_vmid | string, '--timeout', '60', '--',
+              '/usr/bin/ha', 'network', 'update', home100_primary.interface,
+              '--ipv4-method', 'static', '--ipv4-address', home100_ha_ip ~ '/24',
+              '--ipv4-gateway', (home100_route.stdout | from_json)[0].gateway]
+             + (['--ipv4-nameserver', home100_primary.ipv4.nameservers[0]]) }}
+      register: home100_static
+      changed_when: true
+      failed_when: home100_static.rc != 0 or (home100_static.stdout | from_json).exitcode | default(1) != 0
+
+- name: Verify HAOS IPv4 address and readiness
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ home100_vmid }}", --timeout, '15', --, /usr/bin/ha, network, info, --raw-json]
+  register: home100_net_final
+  changed_when: false
+  until: >-
+    home100_net_final.rc == 0 and (home100_net_final.stdout | from_json).exitcode | default(1) == 0 and
+    ((home100_net_final.stdout | from_json)['out-data'] | from_json).result == 'ok' and
+    (((home100_net_final.stdout | from_json)['out-data'] | from_json).data.interfaces
+      | selectattr('primary', 'equalto', true) | list | length == 1) and
+    (((home100_net_final.stdout | from_json)['out-data'] | from_json).data.interfaces
+      | selectattr('primary', 'equalto', true) | first).ipv4.address | length > 0
+  retries: 30
+  delay: 5
+
+- name: Resolve guest address for HTTP readiness check
+  ansible.builtin.set_fact:
+    home100_guest_ip: "{{ ((((home100_net_final.stdout | from_json)['out-data'] | from_json).data.interfaces | selectattr('primary', 'equalto', true) | first).ipv4.address | first).split('/')[0] }}"
+
+- name: Require isolated test IP or canonical production IP
+  ansible.builtin.assert:
+    that:
+      - home100_target != 'test' or home100_guest_ip != home100_ha_ip
+      - home100_target != 'home' or home100_guest_ip == home100_ha_ip
+      - home100_guest_ip is match('^[0-9]+(\\.[0-9]+){3}$')
+
+- name: Wait for native Home Assistant onboarding or login endpoint
+  ansible.builtin.uri:
+    url: "http://{{ home100_guest_ip }}:8123/"
+    status_code: [200, 302, 401]
+    timeout: 10
+    use_proxy: false
+  register: home100_web
+  until: home100_web.status | default(0) in [200, 302, 401]
+  retries: 90
+  delay: 10
+  changed_when: false
+
+- name: Report actual HAOS VM and onboarding URL
+  ansible.builtin.debug:
+    msg: "HOME100_HAOS=PASS VM{{ home100_vmid }} {{ home100_vm_name }} http://{{ home100_guest_ip }}:8123/ ({{ home100_target }})"

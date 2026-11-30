@@ -297,5 +297,23 @@ tasks:
 
   - name: "100- HA HOME"
     playbook: playbooks/home-ha.yml
-    description: "HAOS VM2222: подключить SMB Backups медиасервера, проверить запись; установка HAOS позже"
-    survey_vars: []
+    description: "HAOS: Create — чистая установка в отсутствующую VM; Update — сохранить VM и проверить SMB Backups. TEST — изолированная VM2299 без подключения ресурсов HOME."
+    survey_vars:
+      - name: DH_HOME100_ACTION
+        title: "Действие"
+        type: enum
+        target: ""
+        required: true
+        default_value: update
+        values:
+          - {name: "Create", value: create}
+          - {name: "Update", value: update}
+      - name: DH_HOME100_TARGET
+        title: "Цель"
+        type: enum
+        target: ""
+        required: true
+        default_value: home
+        values:
+          - {name: "HOME (VM2222)", value: home}
+          - {name: "TEST (VM2299)", value: test}
