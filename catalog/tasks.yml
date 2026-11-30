@@ -34,6 +34,10 @@ tasks:
       - {name: DH_INPUT_PVE_SNMP_USERNAME, title: "ИБП SNMP v3 — имя пользователя (пусто — оставить прежнее)", type: "", target: env, required: false, values: []}
       - {name: DH_INPUT_PVE_SNMP_AUTH_PASSWORD, title: "ИБП SNMP v3 — пароль аутентификации (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
       - {name: DH_INPUT_PVE_SNMP_PRIV_PASSWORD, title: "ИБП SNMP v3 — пароль шифрования (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
+      - {name: DH_INPUT_HA_OWNER_PASSWORD, title: "HAOS HOME — пароль владельца (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
+      - {name: DH_INPUT_HA_ADMIN_PASSWORD, title: "HAOS HOME — пароль serzhan_admin (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
+      - {name: DH_INPUT_HA_TEST_OWNER_PASSWORD, title: "HAOS TEST — пароль владельца (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
+      - {name: DH_INPUT_HA_TEST_ADMIN_PASSWORD, title: "HAOS TEST — пароль serzhan_admin (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
   - name: "08-DEV Semaphore"
     previous_name: "08-Настроить доступ DEV к Semaphore"
     playbook: playbooks/configure-dev-semaphore.yml
@@ -295,6 +299,30 @@ tasks:
     description: "HAOS VM2222: подключить Recorder к PostgreSQL CT1224, сохранить параметры и SQLite; проверка states, настройка установленного DH Recorder App"
     survey_vars: []
 
+  - name: "99-HA HOME Settings"
+    playbook: playbooks/home-ha-settings.yml
+    description: "Сохранить параметры будущей установки HAOS в Semaphore. HOME и TEST отдельно; работающие VM не изменяются."
+    survey_vars:
+      - name: DH_HA_SETTINGS_TARGET
+        title: "Цель"
+        type: enum
+        target: ""
+        required: true
+        default_value: home
+        values:
+          - {name: "HOME (VM2222)", value: home}
+          - {name: "TEST (VM2299)", value: test}
+      - {name: DH_HA_HOME_NAME, title: "Название дома", type: "", target: "", required: true, values: []}
+      - {name: DH_HA_OWNER_SLUG, title: "Slug владельца", type: "", target: "", required: true, values: []}
+      - {name: DH_HA_OWNER_NAME, title: "Имя владельца", type: "", target: "", required: true, values: []}
+      - {name: DH_HA_OWNER_USERNAME, title: "Логин владельца", type: "", target: "", required: true, values: []}
+      - {name: DH_HA_LANGUAGE, title: "Язык (en / ru / ...)", type: "", target: "", required: true, default_value: en, values: []}
+      - {name: DH_HA_COUNTRY, title: "Страна ISO 3166-1 alpha-2", type: "", target: "", required: true, default_value: KZ, values: []}
+      - {name: DH_HA_CURRENCY, title: "Валюта ISO 4217", type: "", target: "", required: true, default_value: KZT, values: []}
+      - {name: DH_HA_TIME_ZONE, title: "Часовой пояс IANA", type: "", target: "", required: true, default_value: Asia/Almaty, values: []}
+      - {name: DH_HA_LATITUDE, title: "Широта", type: "", target: "", required: true, values: []}
+      - {name: DH_HA_LONGITUDE, title: "Долгота", type: "", target: "", required: true, values: []}
+      - {name: DH_HA_ELEVATION, title: "Высота над уровнем моря, м", type: "", target: "", required: true, values: []}
   - name: "100- HA HOME"
     playbook: playbooks/home-ha.yml
     description: "HAOS: Create — чистая установка в отсутствующую VM; Update — сохранить VM и проверить SMB Backups. TEST — изолированная VM2299 без подключения ресурсов HOME."

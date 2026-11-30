@@ -1,0 +1,158 @@
+---
+- name: "99 | Store future HAOS deployment profile"
+  hosts: runner
+  connection: local
+  gather_facts: false
+  become: false
+  vars:
+    sem_api: http://127.0.0.1/api
+    site_id: "{{ lookup('ansible.builtin.file', '/etc/digitalhouses/site-id') | trim }}"
+    target: "{{ DH_HA_SETTINGS_TARGET | default('home', true) }}"
+    profile_key: "{{ 'DH_HA_SETTINGS_TEST' if target == 'test' else 'DH_HA_SETTINGS_HOME' }}"
+  tasks:
+    - name: Validate complete non-secret profile
+      ansible.builtin.assert:
+        that:
+          - target in ['home', 'test']
+          - target != 'test' or site_id == 'serzhan-home'
+          - DH_HA_HOME_NAME | default('') | trim | length > 0
+          - DH_HA_OWNER_SLUG | default('') is match('^[a-z][a-z0-9-]{0,40}$')
+          - DH_HA_OWNER_NAME | default('') | trim | length > 0
+          - DH_HA_OWNER_USERNAME | default('') is match('^[a-z0-9][a-z0-9_.-]{0,63}$')
+          - DH_HA_OWNER_USERNAME != 'serzhan_admin'
+          - DH_HA_LANGUAGE | default('') is match('^[a-z]{2,3}(-[A-Za-z0-9]{2,8})?$')
+          - DH_HA_COUNTRY | default('') is match('^[A-Z]{2}$')
+          - DH_HA_CURRENCY | default('') is match('^[A-Z]{3}$')
+          - DH_HA_TIME_ZONE | default('') is match('^[A-Za-z_]+(/[A-Za-z0-9_+-]+)+$')
+          - DH_HA_LATITUDE | default('') | string is match('^-?[0-9]+(\\.[0-9]+)?$')
+          - DH_HA_LONGITUDE | default('') | string is match('^-?[0-9]+(\\.[0-9]+)?$')
+          - DH_HA_LATITUDE | float >= -90
+          - DH_HA_LATITUDE | float <= 90
+          - DH_HA_LONGITUDE | float >= -180
+          - DH_HA_LONGITUDE | float <= 180
+          - DH_HA_ELEVATION | default('') | string is match('^-?[0-9]+$')
+        fail_msg: HOME99_INVALID_PROFILE
+
+    - name: Validate IANA timezone exists
+      ansible.builtin.stat:
+        path: "/usr/share/zoneinfo/{{ DH_HA_TIME_ZONE }}"
+      register: tz
+
+    - name: Require known timezone
+      ansible.builtin.assert:
+        that: tz.stat.exists and not tz.stat.isdir
+
+    - name: Compose deployment profile
+      ansible.builtin.set_fact:
+        profile:
+          site_id: "{{ site_id }}"
+          target: "{{ target }}"
+          home_name: "{{ DH_HA_HOME_NAME | trim }}"
+          owner_slug: "{{ DH_HA_OWNER_SLUG }}"
+          owner_name: "{{ DH_HA_OWNER_NAME | trim }}"
+          owner_username: "{{ DH_HA_OWNER_USERNAME }}"
+          language: "{{ DH_HA_LANGUAGE }}"
+          country: "{{ DH_HA_COUNTRY }}"
+          currency: "{{ DH_HA_CURRENCY }}"
+          time_zone: "{{ DH_HA_TIME_ZONE }}"
+          latitude: "{{ DH_HA_LATITUDE | float }}"
+          longitude: "{{ DH_HA_LONGITUDE | float }}"
+          elevation: "{{ DH_HA_ELEVATION | int }}"
+          unit_system: metric
+          admin_username: serzhan_admin
+          hostname: "{{ 'ha-' ~ DH_HA_OWNER_SLUG ~ ('-test' if target == 'test' else '') }}"
+
+    - name: Load catalog token
+      ansible.builtin.slurp:
+        src: /etc/semaphore/catalog-token
+      register: token_file
+      no_log: true
+
+    - name: Identify current project
+      ansible.builtin.uri:
+        url: "{{ sem_api }}/projects"
+        headers:
+          Authorization: "Bearer {{ token_file.content | b64decode | trim }}"
+        use_proxy: false
+      register: projects
+      no_log: true
+
+    - name: Select current site
+      ansible.builtin.set_fact:
+        matches: "{{ projects.json | selectattr('name', 'equalto', site_id) | list }}"
+      no_log: true
+
+    - name: Require exactly one current project
+      ansible.builtin.assert:
+        that: matches | length == 1
+
+    - name: Find native Variable Group
+      ansible.builtin.uri:
+        url: "{{ sem_api }}/project/{{ matches[0].id }}/environment?sort=name&order=asc"
+        headers:
+          Authorization: "Bearer {{ token_file.content | b64decode | trim }}"
+        use_proxy: false
+      register: groups
+      no_log: true
+
+    - name: Select Empty group
+      ansible.builtin.set_fact:
+        native_groups: "{{ groups.json | selectattr('name', 'equalto', 'Empty') | list }}"
+      no_log: true
+
+    - name: Require exactly one group
+      ansible.builtin.assert:
+        that: native_groups | length == 1
+
+    - name: Read existing Variable Group without disclosing credentials
+      ansible.builtin.uri:
+        url: "{{ sem_api }}/project/{{ matches[0].id }}/environment/{{ native_groups[0].id }}"
+        headers:
+          Authorization: "Bearer {{ token_file.content | b64decode | trim }}"
+        use_proxy: false
+      register: group_info
+      no_log: true
+
+    - name: Preserve existing environment and credentials
+      ansible.builtin.set_fact:
+        existing_env: "{{ group_info.json.env | default('{}', true) | from_json }}"
+      no_log: true
+
+    - name: Store only selected profile in native Variable Group
+      ansible.builtin.uri:
+        url: "{{ sem_api }}/project/{{ matches[0].id }}/environment/{{ native_groups[0].id }}"
+        method: PUT
+        body_format: json
+        body:
+          id: "{{ native_groups[0].id }}"
+          project_id: "{{ matches[0].id }}"
+          name: Empty
+          json: "{{ group_info.json.json }}"
+          env: "{{ existing_env | combine({profile_key: profile | to_json}) | to_json }}"
+          secrets: []
+        headers:
+          Authorization: "Bearer {{ token_file.content | b64decode | trim }}"
+        use_proxy: false
+        status_code: [200, 204]
+      when: (existing_env[profile_key] | default('')) != (profile | to_json)
+      no_log: true
+
+    - name: Verify persisted profile and original credential names
+      ansible.builtin.uri:
+        url: "{{ sem_api }}/project/{{ matches[0].id }}/environment/{{ native_groups[0].id }}"
+        headers:
+          Authorization: "Bearer {{ token_file.content | b64decode | trim }}"
+        use_proxy: false
+      register: saved
+      no_log: true
+
+    - name: Confirm only intended profile changed
+      ansible.builtin.assert:
+        that:
+          - (saved.json.env | from_json) == (existing_env | combine({profile_key: profile | to_json}))
+          - (saved.json.secrets | default([]) | map(attribute='name') | sort) == (group_info.json.secrets | default([]) | map(attribute='name') | sort)
+      no_log: true
+
+    - name: Report stored profile
+      ansible.builtin.debug:
+        msg: "HOME99=PASS {{ target }} {{ profile.home_name }} {{ profile.hostname }}.local (no VM changes)"

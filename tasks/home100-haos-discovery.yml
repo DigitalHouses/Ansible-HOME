@@ -1,0 +1,82 @@
+---
+- name: Resolve exact discovery target
+  ansible.builtin.set_fact:
+    home100_discovery_vmid: "{{ '2299' if home100_target == 'test' else '2222' }}"
+
+- name: Inspect current native HAOS hostname
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ home100_discovery_vmid }}", --timeout, '20', --, /usr/bin/ha, host, info, --raw-json]
+  register: host_before
+  changed_when: false
+  failed_when: host_before.rc != 0 or (host_before.stdout | from_json).exitcode | default(1) != 0
+
+- name: Apply native hostname only when different
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ home100_discovery_vmid }}", --timeout, '30', --, /usr/bin/ha, host, options, --hostname, "{{ home100_profile.hostname }}"]
+  register: hostname_change
+  changed_when: true
+  failed_when: hostname_change.rc != 0 or (hostname_change.stdout | from_json).exitcode | default(1) != 0
+  when: ((host_before.stdout | from_json)['out-data'] | from_json).data.hostname != home100_profile.hostname
+
+- name: Inspect actual network interface
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ home100_discovery_vmid }}", --timeout, '20', --, /usr/bin/ha, network, info, --raw-json]
+  register: discovery_network
+  changed_when: false
+  until: >-
+    discovery_network.rc == 0 and (discovery_network.stdout | from_json).exitcode | default(1) == 0 and
+    (((discovery_network.stdout | from_json)['out-data'] | from_json).data.interfaces | selectattr('primary', 'equalto', true) | list | length == 1)
+  retries: 12
+  delay: 5
+
+- name: Resolve actual primary interface
+  ansible.builtin.set_fact:
+    discovery_interface: "{{ ((discovery_network.stdout | from_json)['out-data'] | from_json).data.interfaces | selectattr('primary', 'equalto', true) | first }}"
+
+- name: Enable native mDNS announcement only if needed
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ home100_discovery_vmid }}", --timeout, '45', --, /usr/bin/ha, network, update, "{{ discovery_interface.interface }}", --mdns, announce]
+  register: discovery_change
+  changed_when: true
+  failed_when: discovery_change.rc != 0 or (discovery_change.stdout | from_json).exitcode | default(1) != 0
+  when: discovery_interface.mdns != 'announce'
+
+- name: Verify configured hostname through Supervisor
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ home100_discovery_vmid }}", --timeout, '20', --, /usr/bin/ha, host, info, --raw-json]
+  register: host_after
+  changed_when: false
+  until: >-
+    host_after.rc == 0 and (host_after.stdout | from_json).exitcode | default(1) == 0 and
+    ((host_after.stdout | from_json)['out-data'] | from_json).data.hostname == home100_profile.hostname
+  retries: 12
+  delay: 5
+
+- name: Verify native mDNS and actual guest IP
+  ansible.builtin.command:
+    argv: [qm, guest, exec, "{{ home100_discovery_vmid }}", --timeout, '20', --, /usr/bin/ha, network, info, --raw-json]
+  register: discovery_after
+  changed_when: false
+  until: >-
+    discovery_after.rc == 0 and (discovery_after.stdout | from_json).exitcode | default(1) == 0 and
+    (((discovery_after.stdout | from_json)['out-data'] | from_json).data.interfaces | selectattr('primary', 'equalto', true) | first).mdns == 'announce' and
+    (((discovery_after.stdout | from_json)['out-data'] | from_json).data.interfaces | selectattr('primary', 'equalto', true) | first).ipv4.address | length > 0
+  retries: 12
+  delay: 5
+
+- name: Resolve current guest IP
+  ansible.builtin.set_fact:
+    discovery_ip: "{{ ((((discovery_after.stdout | from_json)['out-data'] | from_json).data.interfaces | selectattr('primary', 'equalto', true) | first).ipv4.address | first).split('/')[0] }}"
+
+- name: Verify Bonjour from PVE rather than inside HAOS
+  ansible.builtin.command:
+    argv: [timeout, '8', avahi-resolve-host-name, -4, "{{ home100_profile.hostname }}.local"]
+  register: discovery_resolve
+  changed_when: false
+  until: discovery_resolve.rc == 0 and discovery_resolve.stdout.split() | last == discovery_ip
+  retries: 12
+  delay: 5
+
+- name: Report verified discovery
+  ansible.builtin.debug:
+    msg: "HOME100_MDNS=PASS {{ home100_profile.hostname }}.local {{ discovery_ip }}"
