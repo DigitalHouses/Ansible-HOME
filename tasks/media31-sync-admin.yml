@@ -1,86 +1,115 @@
 ---
-# Synchronize only an already valid Samba admin password. Never call smbpasswd.
-- name: Resolve protected administrator credential paths
+# Verify the supplied existing password; no account mutation or password reset.
+- name: Resolve protected administrator credential path
   ansible.builtin.set_fact:
     media31_admin_file: "/{{ media_spec.storage.pool_name }}/digitalhouses/credentials/{{ media_site.owner_slug }}_admin.txt"
-    media31_admin_request: "/{{ media_spec.storage.pool_name }}/digitalhouses/credentials/.dh-media-admin-sync-request"
 
-- name: Inspect protected administrator credential and one-time request
+- name: Inspect existing protected administrator credential
   ansible.builtin.stat:
-    path: "{{ item }}"
+    path: "{{ media31_admin_file }}"
     follow: false
-  loop:
-    - "{{ media31_admin_file }}"
-    - "{{ media31_admin_request }}"
-  register: media31_admin_files
-  no_log: true
+  register: media31_admin_stat
 
-- name: Require existing administrator record and safe optional request
+- name: Require safe existing administrator record
   ansible.builtin.assert:
     that:
-      - media31_admin_files.results[0].stat.isreg | default(false)
-      - not (media31_admin_files.results[0].stat.islnk | default(false))
-      - media31_admin_files.results[0].stat.pw_name == 'root'
-      - media31_admin_files.results[0].stat.mode in ['0600', '0640']
-      - >-
-        not media31_admin_files.results[1].stat.exists or
-        (media31_admin_files.results[1].stat.isreg | default(false) and
-        not (media31_admin_files.results[1].stat.islnk | default(false)) and
-        media31_admin_files.results[1].stat.pw_name == 'root' and
-        media31_admin_files.results[1].stat.mode == '0600')
-    fail_msg: MEDIA31_ADMIN_RECORD_OR_REQUEST_UNSAFE
+      - media31_admin_stat.stat.isreg | default(false)
+      - not (media31_admin_stat.stat.islnk | default(false))
+      - media31_admin_stat.stat.pw_name == 'root'
+      - media31_admin_stat.stat.mode in ['0600', '0640']
+    fail_msg: MEDIA31_ADMIN_RECORD_UNSAFE
 
-- name: Read staged request or verify already stored credentials
+- name: Read password from native Semaphore secret input
+  ansible.builtin.set_fact:
+    media31_admin_input: "{{ lookup('ansible.builtin.env', 'DH_INPUT_MEDIA_SMB_ADMIN_PASSWORD') }}"
+  no_log: true
+
+- name: Read existing administrator credentials
   ansible.builtin.slurp:
-    src: "{{ media31_admin_request if media31_admin_files.results[1].stat.exists else media31_admin_file }}"
-  register: media31_admin_candidate
+    src: "{{ media31_admin_file }}"
+  register: media31_admin_existing
   no_log: true
 
-- name: Require exact administrator credential record format
+- name: Verify existing credential identity and supplied password format
   ansible.builtin.assert:
     that:
-      - (media31_admin_candidate.content | b64decode).splitlines() | length == 2
-      - (media31_admin_candidate.content | b64decode).splitlines()[0] == 'username=' ~ media_site.owner_slug ~ '_admin'
-      - (media31_admin_candidate.content | b64decode).splitlines()[1] is match('^password=.{1,256}$')
-    fail_msg: MEDIA31_ADMIN_CANDIDATE_INVALID
+      - (media31_admin_existing.content | b64decode).splitlines() | length == 2
+      - (media31_admin_existing.content | b64decode).splitlines()[0] == 'username=' ~ media_site.owner_slug ~ '_admin'
+      - media31_admin_input | length <= 256
+      - media31_admin_input | length == 0 or media31_admin_input.splitlines() | length == 1
+      - media31_admin_input is not search('[\r\n]')
+    fail_msg: MEDIA31_ADMIN_INPUT_INVALID
   no_log: true
 
-- name: Authenticate existing admin on both protected shares before updating record
-  ansible.builtin.command:
-    argv:
-      - smbclient
-      - "//127.0.0.1/{{ item }}"
-      - -A
-      - "{{ media31_admin_request if media31_admin_files.results[1].stat.exists else media31_admin_file }}"
-      - -c
-      - quit
-  loop: [Backups, DigitalHouses]
-  register: media31_admin_auth
-  changed_when: false
-  failed_when: false
+- name: Resolve candidate password without exposing it
+  ansible.builtin.set_fact:
+    media31_admin_password: "{{ media31_admin_input if media31_admin_input | length > 0 else (media31_admin_existing.content | b64decode).splitlines()[1][9:] }}"
   no_log: true
 
-- name: Refuse to save invalid credentials
+- name: Require nonempty password
   ansible.builtin.assert:
-    that: media31_admin_auth.results | selectattr('rc', 'ne', 0) | list | length == 0
-    fail_msg: MEDIA31_ADMIN_SMB_AUTH_FAILED (stage current administrator password on media guest; no Samba change)
-
-- name: Persist verified administrator credentials only
-  ansible.builtin.copy:
-    dest: "{{ media31_admin_file }}"
-    content: "{{ media31_admin_candidate.content | b64decode }}"
-    owner: root
-    group: admin_group
-    mode: '0640'
-  when: media31_admin_files.results[1].stat.exists
+    that:
+      - media31_admin_password | length > 0
+      - media31_admin_password | length <= 256
+      - media31_admin_password.splitlines() | length == 1
+    fail_msg: MEDIA31_ADMIN_PASSWORD_REQUIRED
   no_log: true
 
-- name: Remove consumed one-time administrator request
-  ansible.builtin.file:
-    path: "{{ media31_admin_request }}"
-    state: absent
-  when: media31_admin_files.results[1].stat.exists
-  no_log: true
+- name: Verify credential then persist only the accepted value
+  block:
+    - name: Allocate volatile protected authentication file
+      ansible.builtin.tempfile:
+        state: file
+        path: /run
+        prefix: dh-media31-admin-
+      register: media31_admin_auth_file
+      no_log: true
+
+    - name: Write temporary authentication file
+      ansible.builtin.copy:
+        dest: "{{ media31_admin_auth_file.path }}"
+        content: "username={{ media_site.owner_slug }}_admin\npassword={{ media31_admin_password }}\n"
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Authenticate to both existing administrator shares
+      ansible.builtin.command:
+        argv:
+          - smbclient
+          - "//127.0.0.1/{{ item }}"
+          - -A
+          - "{{ media31_admin_auth_file.path }}"
+          - -c
+          - quit
+      loop: [Backups, DigitalHouses]
+      register: media31_admin_auth
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Reject invalid administrator credentials without modifying existing record
+      ansible.builtin.assert:
+        that: media31_admin_auth.results | selectattr('rc', 'ne', 0) | list | length == 0
+        fail_msg: MEDIA31_ADMIN_SMB_AUTH_FAILED (enter current administrator password in Semaphore; no password changed)
+
+    - name: Store only verified administrator password
+      ansible.builtin.copy:
+        dest: "{{ media31_admin_file }}"
+        content: "username={{ media_site.owner_slug }}_admin\npassword={{ media31_admin_password }}\n"
+        owner: root
+        group: admin_group
+        mode: '0640'
+      when: media31_admin_input | length > 0
+      no_log: true
+  always:
+    - name: Remove temporary authentication file
+      ansible.builtin.file:
+        path: "{{ media31_admin_auth_file.path }}"
+        state: absent
+      when: media31_admin_auth_file.path is defined
+      no_log: true
 
 - name: Report verified admin credential without password
   ansible.builtin.debug:
