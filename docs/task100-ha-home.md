@@ -12,3 +12,7 @@ Activity 2: connect the existing authenticated media SMB share `Backups` to HAOS
 - No CORE changes. Task 37 remains independent.
 - If the existing credential has drifted, fail rather than resetting Samba. No existing passwords are rotated.
 - Real HOME acceptance requires a successful Semaphore run on existing VM2222 and VM2223.
+
+## Activity 3 — native daily automatic backups
+
+Live HOME acceptance (2026-11-30): Core 2026.11.3 exposes `hassio.Backups` via `backup/agents/info`. The existing native daily schedule at 04:45 local time, 10-day retention, backup password, local agent and content selection were preserved. Added the protected `hassio.Backups` agent to automatic backup destinations via native Core WebSocket `backup/config/update`, and verified with `backup/config/info`. Next run was 2026-12-01 04:45 Asia/Almaty. This is a live configuration, not yet automated in the playbook: Core's backup configuration API requires an authenticated WebSocket client; no new app or runtime dependency should be introduced solely for that. For a fresh deployment, set this through HA Settings → System → Backups → automatic backup settings. The external PostgreSQL Recorder database is not included in the HAOS archive; its backup remains a separate infrastructure responsibility. No existing archives were explicitly deleted and no restore was initiated.
