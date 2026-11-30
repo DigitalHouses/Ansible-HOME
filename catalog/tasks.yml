@@ -193,7 +193,7 @@ tasks:
   - name: "31-Пароль медиасервера"
     previous_name: "31-Сменить общий пароль медиасервера"
     playbook: playbooks/media-password-rotate.yml
-    description: "Верификация либо защищённая native-ротация пароля SMB и медиаприложений; пароль не передаётся в Semaphore"
+    description: "Верификация, защищённая ротация пароля владельца или актуализация действующего пароля SMB администратора; без передачи пароля в Survey"
     survey_vars:
       - name: DH_MEDIA_ROTATION_MODE
         title: "Действие"
@@ -204,6 +204,7 @@ tasks:
         values:
           - {name: "Проверить доступ", value: preflight}
           - {name: "Сменить пароль", value: apply}
+          - {name: "Актуализировать пароль администратора", value: sync_admin}
   - name: "33-HOME PBS + Restic"
     previous_name: "33-rclone Web GUI"
     playbook: playbooks/media-rclone-gui.yml

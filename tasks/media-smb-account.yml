@@ -55,7 +55,47 @@
     that:
       - (media_account_record.content | b64decode).splitlines() | length == 2
       - (media_account_record.content | b64decode).splitlines()[0] == 'username=' ~ media_account.name
-      - (media_account_record.content | b64decode).splitlines()[1] is match('^password=[A-Za-z0-9]{6,8}$')
+      - >-
+        (media_account_record.content | b64decode).splitlines()[1] is match(
+          '^password=.{1,256}
+    fail_msg: MEDIA80_CREDENTIAL_FILE_INVALID
+  no_log: true
+
+- name: Test whether this Samba identity is already commissioned
+  ansible.builtin.command:
+    argv: [pdbedit, -L, -u, "{{ media_account.name }}"]
+  register: media_account_pdbedit
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Initialize Samba password only if account is new or missing
+  ansible.builtin.command:
+    argv: [smbpasswd, -s, -a, "{{ media_account.name }}"]
+    stdin: "{{ (media_account_record.content | b64decode).splitlines()[1][9:] }}\n{{ (media_account_record.content | b64decode).splitlines()[1][9:] }}\n"
+  when: media_account_pdbedit.rc != 0 or not media_account_record_stat.stat.exists
+  changed_when: true
+  no_log: true
+ if media_account.role == 'administrator' else '^password=[A-Za-z0-9]{6,8}
+    fail_msg: MEDIA80_CREDENTIAL_FILE_INVALID
+  no_log: true
+
+- name: Test whether this Samba identity is already commissioned
+  ansible.builtin.command:
+    argv: [pdbedit, -L, -u, "{{ media_account.name }}"]
+  register: media_account_pdbedit
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: Initialize Samba password only if account is new or missing
+  ansible.builtin.command:
+    argv: [smbpasswd, -s, -a, "{{ media_account.name }}"]
+    stdin: "{{ (media_account_record.content | b64decode).splitlines()[1][9:] }}\n{{ (media_account_record.content | b64decode).splitlines()[1][9:] }}\n"
+  when: media_account_pdbedit.rc != 0 or not media_account_record_stat.stat.exists
+  changed_when: true
+  no_log: true
+)
     fail_msg: MEDIA80_CREDENTIAL_FILE_INVALID
   no_log: true
 
