@@ -149,7 +149,7 @@
     - name: Confirm only intended profile changed
       ansible.builtin.assert:
         that:
-          - (saved.json.env | from_json) == (existing_env | combine({profile_key: profile | to_json}))
+          - "(saved.json.env | from_json) == (existing_env | combine({profile_key: profile | to_json}))"
           - (saved.json.secrets | default([]) | map(attribute='name') | sort) == (group_info.json.secrets | default([]) | map(attribute='name') | sort)
       no_log: true
 
