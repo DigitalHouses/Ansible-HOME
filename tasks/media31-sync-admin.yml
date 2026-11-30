@@ -21,13 +21,13 @@
 
 - name: Read password from native Semaphore secret input
   ansible.builtin.set_fact:
-    media31_admin_input: "{{ lookup('ansible.builtin.env', 'DH_INPUT_MEDIA_SMB_ADMIN_PASSWORD') }}"
+    media31_admin_input: "{{ lookup('ansible.builtin.env', 'DH_INPUT_MEDIA_SMB_ADMIN_PASSWORD') | default(lookup('ansible.builtin.env', 'DH_MEDIA_SMB_ADMIN_PASSWORD'), true) }}"
   no_log: true
 
-- name: Require explicitly supplied Secret Survey password for administrator synchronization
+- name: Require password from Secret Survey or native Variable Group
   ansible.builtin.assert:
     that: media31_admin_input | length > 0
-    fail_msg: MEDIA31_ADMIN_SECRET_NOT_RECEIVED (Secret Survey input is empty; no Samba authentication attempted)
+    fail_msg: MEDIA31_ADMIN_SECRET_NOT_RECEIVED (Secret Survey and Variable Group secret are empty; no Samba authentication attempted)
     success_msg: MEDIA31_ADMIN_SECRET_RECEIVED
 
 - name: Read existing administrator credentials
