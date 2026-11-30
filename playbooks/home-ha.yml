@@ -1,0 +1,243 @@
+---
+- name: "100 | Resolve HOME site"
+  hosts: runner
+  connection: local
+  gather_facts: false
+  vars_files: [/etc/digitalhouses/pve.yml]
+  vars:
+    site_id: "{{ lookup('ansible.builtin.file', '/etc/digitalhouses/site-id') | trim }}"
+  tasks:
+    - name: Require HOME and existing provisioning credential
+      ansible.builtin.assert:
+        that:
+          - pve.ipv4.split('.') | last == '220'
+          - site_id is match('^[a-z][a-z0-9]*(-[a-z0-9]+)+$')
+          - DH_GITHUB_PROVISION_TOKEN | default('', true) | length > 0
+        fail_msg: HOME100_HOME_OR_TASK05_REQUIRED
+      no_log: true
+
+    - name: Read canonical site declaration
+      ansible.builtin.uri:
+        url: "https://api.github.com/repos/DigitalHouses/site-{{ site_id }}/contents/inventories/{{ site_id }}/site.yml?ref=main"
+        headers:
+          Authorization: "Bearer {{ DH_GITHUB_PROVISION_TOKEN }}"
+          Accept: application/vnd.github+json
+        use_proxy: false
+        timeout: 20
+      register: site_file
+      no_log: true
+
+    - name: Decode site declaration
+      ansible.builtin.set_fact:
+        site: "{{ (site_file.json.content | b64decode | from_yaml).site }}"
+      no_log: true
+
+    - name: Validate site identity
+      ansible.builtin.assert:
+        that:
+          - site.id == site_id
+          - site.owner_slug is match('^[a-z][a-z0-9-]*$')
+        fail_msg: HOME100_SITE_MISMATCH
+
+    - name: Register existing HOME PVE using pinned SSH identity
+      ansible.builtin.add_host:
+        name: home100_pve
+        groups: home100_managed
+        ansible_host: "{{ pve.ipv4 }}"
+        ansible_user: root
+        ansible_connection: ssh
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_private_key_file: /var/lib/semaphore/.ssh/id_ed25519
+        ansible_ssh_common_args: >-
+          -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+          -o UserKnownHostsFile=/var/lib/semaphore/.ssh/known_hosts
+        home100_owner: "{{ site.owner_slug }}"
+        home100_media_ip: "{{ pve.ipv4.rsplit('.', 1)[0] ~ '.223' }}"
+      changed_when: false
+
+- name: "100 | Configure native HAOS backup storage"
+  hosts: home100_managed
+  gather_facts: false
+  vars:
+    home100_mount_name: Backups
+    home100_mount_transport: |
+      set -eu
+      token=$(docker inspect --format '{% raw %}{{range .Config.Env}}{{println .}}{{end}}{% endraw %}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
+      ip=$(docker inspect --format '{% raw %}{{(index .NetworkSettings.Networks "hassio").IPAddress}}{% endraw %}' hassio_supervisor)
+      test -n "$token" && test -n "$ip"
+      if [ "$1" = GET ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$token" |
+          curl -fsS --config - --max-time 30 "http://$ip/mounts"
+      else
+        umask 077
+        payload=$(mktemp)
+        trap 'rm -f "$payload"' EXIT HUP INT TERM
+        cat > "$payload"
+        printf 'header = "Authorization: Bearer %s"\n' "$token" |
+          curl -fsS --config - --max-time 180 -X POST -H 'Content-Type: application/json' \
+          --data-binary "@$payload" "http://$ip$2"
+      fi
+  tasks:
+    # Activity 1: installation of VM2222 is intentionally deferred.
+    - name: Require existing HAOS and correct media VM
+      ansible.builtin.command:
+        argv: [qm, config, '2223']
+      register: media_config
+      changed_when: false
+      failed_when: >-
+        media_config.rc != 0 or
+        ('name: mediaserver-' ~ home100_owner) not in media_config.stdout_lines
+
+    - name: Read existing Supervisor mounts
+      ansible.builtin.command:
+        argv: [qm, guest, exec, '2222', --timeout, '60', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, GET]
+      register: mounts_before
+      changed_when: false
+      failed_when: >-
+        mounts_before.rc != 0 or (mounts_before.stdout | from_json).exitcode | default(1) != 0 or
+        ((mounts_before.stdout | from_json)['out-data'] | from_json).result != 'ok'
+      no_log: true
+
+    - name: Identify existing backup mount by name and destination
+      ansible.builtin.set_fact:
+        home100_named: "{{ ((mounts_before.stdout | from_json)['out-data'] | from_json).data.mounts | selectattr('name', 'equalto', home100_mount_name) | list }}"
+        home100_matching: >-
+          {{ ((mounts_before.stdout | from_json)['out-data'] | from_json).data.mounts
+            | selectattr('type', 'equalto', 'cifs') | selectattr('usage', 'equalto', 'backup')
+            | selectattr('server', 'equalto', home100_media_ip)
+            | selectattr('share', 'equalto', 'Backups') | list }}
+      no_log: true
+
+    - name: Refuse ambiguous or conflicting existing storage without replacing it
+      ansible.builtin.assert:
+        that:
+          - home100_matching | length <= 1
+          - home100_named | length == 0 or (home100_matching | length == 1 and home100_matching[0].name == home100_mount_name)
+        fail_msg: HOME100_EXISTING_STORAGE_CONFLICT
+
+    - name: Reuse matching mount name or choose Backups
+      ansible.builtin.set_fact:
+        home100_effective_name: "{{ home100_matching[0].name if home100_matching | length == 1 else home100_mount_name }}"
+
+    - name: Validate mount name for native host-path verification
+      ansible.builtin.assert:
+        that: home100_effective_name is match('^[A-Za-z0-9_]+$')
+
+    - name: Connect missing Backup share
+      when: home100_matching | length == 0
+      block:
+        - name: Read existing administrator credential from protected media record
+          ansible.builtin.command:
+            argv:
+              - qm
+              - guest
+              - exec
+              - '2223'
+              - --
+              - /bin/sh
+              - -ec
+              - |
+                file="$1"
+                test -f "$file" && test ! -L "$file"
+                test "$(stat -c %u "$file")" = 0
+                case "$(stat -c %a "$file")" in 600|640) ;; *) exit 1;; esac
+                cat "$file"
+              - sh
+              - "/{{ home100_owner }}-pool/digitalhouses/credentials/{{ home100_owner }}_admin.txt"
+          register: media_credential
+          changed_when: false
+          failed_when: media_credential.rc != 0 or (media_credential.stdout | from_json).exitcode | default(1) != 0
+          no_log: true
+
+        - name: Decode existing credential record
+          ansible.builtin.set_fact:
+            home100_credential: "{{ (media_credential.stdout | from_json)['out-data'].splitlines() }}"
+          no_log: true
+
+        - name: Require exact existing Samba account
+          ansible.builtin.assert:
+            that:
+              - home100_credential | length == 2
+              - home100_credential[0] == 'username=' ~ home100_owner ~ '_admin'
+              - home100_credential[1] is match('^password=.+$')
+            fail_msg: HOME100_MEDIA_ADMIN_CREDENTIAL_INVALID
+          no_log: true
+
+        - name: Register Backup storage through native Supervisor API
+          ansible.builtin.command:
+            argv: [qm, guest, exec, '2222', --timeout, '210', --pass-stdin, '1', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, POST, /mounts]
+            stdin: >-
+              {{ {'name': home100_mount_name, 'type': 'cifs', 'usage': 'backup',
+                  'server': home100_media_ip, 'share': 'Backups',
+                  'username': home100_owner ~ '_admin', 'password': home100_credential[1][9:]} | to_json }}
+            expand_argument_vars: false
+          register: mount_created
+          changed_when: true
+          failed_when: >-
+            mount_created.rc != 0 or (mount_created.stdout | from_json).exitcode | default(1) != 0 or
+            ((mount_created.stdout | from_json)['out-data'] | from_json).result != 'ok'
+          no_log: true
+
+    - name: Recover an existing unavailable mount through Supervisor
+      ansible.builtin.command:
+        argv: [qm, guest, exec, '2222', --timeout, '210', --pass-stdin, '1', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, POST, "/mounts/{{ home100_effective_name }}/reload"]
+        stdin: '{}'
+        expand_argument_vars: false
+      register: mount_reloaded
+      changed_when: true
+      failed_when: >-
+        mount_reloaded.rc != 0 or (mount_reloaded.stdout | from_json).exitcode | default(1) != 0 or
+        ((mount_reloaded.stdout | from_json)['out-data'] | from_json).result != 'ok'
+      when: home100_matching | length == 1 and home100_matching[0].state != 'active'
+      no_log: true
+
+    - name: Verify actual CIFS filesystem and write access from HAOS
+      ansible.builtin.command:
+        argv:
+          - qm
+          - guest
+          - exec
+          - '2222'
+          - --timeout
+          - '45'
+          - --
+          - /bin/sh
+          - -ec
+          - |
+            path="/mnt/data/supervisor/mounts/$1"
+            timeout 15 ls -ld "$path/." >/dev/null
+            awk -v p="$path" -v src="//$2/Backups" '$5==p {for(i=7;i<=NF;i++) if($i=="-" && $(i+1)=="cifs" && $(i+2)==src) found=1} END{exit !found}' /proc/self/mountinfo
+            probe=$(mktemp "$path/.dh-home100-probe.XXXXXX")
+            trap 'rm -f "$probe"' EXIT HUP INT TERM
+            printf 'HOME100\n' > "$probe"
+            test "$(cat "$probe")" = HOME100
+            rm -f "$probe"
+            trap - EXIT HUP INT TERM
+            echo CIFS_WRITE_PASS
+          - sh
+          - "{{ home100_effective_name }}"
+          - "{{ home100_media_ip }}"
+      register: mount_probe
+      changed_when: false
+      failed_when: >-
+        mount_probe.rc != 0 or (mount_probe.stdout | from_json).exitcode | default(1) != 0 or
+        ((mount_probe.stdout | from_json)['out-data'] | trim) != 'CIFS_WRITE_PASS'
+
+    - name: Confirm Supervisor reports mounted Backup storage
+      ansible.builtin.command:
+        argv: [qm, guest, exec, '2222', --timeout, '60', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, GET]
+      register: mounts_after
+      changed_when: false
+      failed_when: >-
+        mounts_after.rc != 0 or (mounts_after.stdout | from_json).exitcode | default(1) != 0 or
+        ((mounts_after.stdout | from_json)['out-data'] | from_json).result != 'ok' or
+        (((mounts_after.stdout | from_json)['out-data'] | from_json).data.mounts
+          | selectattr('name', 'equalto', home100_effective_name)
+          | selectattr('usage', 'equalto', 'backup') | selectattr('type', 'equalto', 'cifs')
+          | selectattr('server', 'equalto', home100_media_ip) | selectattr('share', 'equalto', 'Backups')
+          | selectattr('state', 'equalto', 'active') | list | length) != 1
+      no_log: true
+
+    - name: Report verified backup destination
+      ansible.builtin.debug:
+        msg: "HOME100=PASS {{ home100_effective_name }} //{{ home100_media_ip }}/Backups CIFS_WRITE_PASS"
