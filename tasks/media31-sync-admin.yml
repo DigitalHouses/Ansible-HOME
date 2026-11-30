@@ -24,6 +24,12 @@
     media31_admin_input: "{{ lookup('ansible.builtin.env', 'DH_INPUT_MEDIA_SMB_ADMIN_PASSWORD') }}"
   no_log: true
 
+- name: Require explicitly supplied Secret Survey password for administrator synchronization
+  ansible.builtin.assert:
+    that: media31_admin_input | length > 0
+    fail_msg: MEDIA31_ADMIN_SECRET_NOT_RECEIVED (Secret Survey input is empty; no Samba authentication attempted)
+    success_msg: MEDIA31_ADMIN_SECRET_RECEIVED
+
 - name: Read existing administrator credentials
   ansible.builtin.slurp:
     src: "{{ media31_admin_file }}"
@@ -88,6 +94,21 @@
       changed_when: false
       failed_when: false
       no_log: true
+
+    - name: Summarize share authentication without exposing credentials
+      ansible.builtin.set_fact:
+        media31_admin_auth_summary: >-
+          {{ media31_admin_auth_summary | default([]) + [{
+            'share': item.item,
+            'status': 'PASS' if item.rc == 0 else
+              (((item.stderr | default('')) ~ ' ' ~ (item.stdout | default(''))) | regex_findall('NT_STATUS_[A-Z0-9_]+') | unique | join(',') | default('SMB_ERROR', true))
+          }] }}
+      loop: "{{ media31_admin_auth.results }}"
+      no_log: true
+
+    - name: Report sanitized share authentication status
+      ansible.builtin.debug:
+        var: media31_admin_auth_summary
 
     - name: Reject invalid administrator credentials without modifying existing record
       ansible.builtin.assert:
