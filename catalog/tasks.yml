@@ -205,7 +205,7 @@ tasks:
           - {name: "Проверить доступ", value: preflight}
           - {name: "Сменить пароль", value: apply}
           - {name: "Актуализировать пароль администратора", value: sync_admin}
-      - {name: DH_INPUT_MEDIA_SMB_ADMIN_PASSWORD, title: "Действующий пароль SMB администратора (только для актуализации; пусто — проверить сохранённый)", type: secret, target: env, required: false, values: []}
+      - {name: DH_INPUT_MEDIA_SMB_ADMIN_PASSWORD, title: "Действующий пароль SMB администратора (обязательно для актуализации)", type: secret, target: env, required: false, values: []}
   - name: "33-HOME PBS + Restic"
     previous_name: "33-rclone Web GUI"
     playbook: playbooks/media-rclone-gui.yml
