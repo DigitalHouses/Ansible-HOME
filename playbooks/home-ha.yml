@@ -149,6 +149,30 @@
           failed_when: media_credential.rc != 0 or (media_credential.stdout | from_json).exitcode | default(1) != 0
           no_log: true
 
+        - name: Verify saved Samba login against the existing Backup share
+          ansible.builtin.command:
+            argv:
+              - qm
+              - guest
+              - exec
+              - '2223'
+              - --
+              - /bin/sh
+              - -ec
+              - 'smbclient //127.0.0.1/Backups -A "$1" -c quit >/dev/null 2>&1'
+              - sh
+              - "/{{ home100_owner }}-pool/digitalhouses/credentials/{{ home100_owner }}_admin.txt"
+          register: home100_smb_auth
+          changed_when: false
+          failed_when: false
+
+        - name: Stop before HAOS configuration if stored Samba credentials are invalid
+          ansible.builtin.assert:
+            that:
+              - home100_smb_auth.rc == 0
+              - (home100_smb_auth.stdout | from_json).exitcode | default(1) == 0
+            fail_msg: HOME100_MEDIA_ADMIN_SMB_AUTH_FAILED (verify stored media administrator password; no password reset performed)
+
         - name: Decode existing credential record
           ansible.builtin.set_fact:
             home100_credential: "{{ (media_credential.stdout | from_json)['out-data'].splitlines() }}"
