@@ -92,12 +92,12 @@
         headers:
           Authorization: "Bearer {{ token_file.content | b64decode | trim }}"
         use_proxy: false
-      register: groups
+      register: sem_groups
       no_log: true
 
     - name: Select Empty group
       ansible.builtin.set_fact:
-        native_groups: "{{ groups.json | selectattr('name', 'equalto', 'Empty') | list }}"
+        native_groups: "{{ sem_groups.json | selectattr('name', 'equalto', 'Empty') | list }}"
       no_log: true
 
     - name: Require exactly one group
