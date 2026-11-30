@@ -292,3 +292,8 @@ tasks:
     playbook: playbooks/home-haos-recorder.yml
     description: "HAOS VM2222: подключить Recorder к PostgreSQL CT1224, сохранить параметры и SQLite; проверка states, настройка установленного DH Recorder App"
     survey_vars: []
+
+  - name: "100- HA HOME"
+    playbook: playbooks/home-ha.yml
+    description: "HAOS VM2222: подключить SMB Backups медиасервера, проверить запись; установка HAOS позже"
+    survey_vars: []
