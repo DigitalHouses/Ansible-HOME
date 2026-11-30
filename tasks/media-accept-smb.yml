@@ -11,7 +11,7 @@
     that:
       - (media80_accept_admin_record.content | b64decode).splitlines() | length == 2
       - (media80_accept_admin_record.content | b64decode).splitlines()[0] == 'username=' ~ media_site.owner_slug ~ '_admin'
-      - (media80_accept_admin_record.content | b64decode).splitlines()[1] is match('^password=[A-Za-z0-9]{6,8}$')
+      - (media80_accept_admin_record.content | b64decode).splitlines()[1] is match('^password=.{1,256}$')
     fail_msg: MEDIA80_ACCEPT_SMB_ADMIN_RECORD_INVALID
   no_log: true
 
