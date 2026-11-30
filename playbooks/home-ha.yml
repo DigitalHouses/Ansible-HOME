@@ -8,6 +8,7 @@
     site_id: "{{ lookup('ansible.builtin.file', '/etc/digitalhouses/site-id') | trim }}"
     home100_action: "{{ DH_HOME100_ACTION | default('update', true) }}"
     home100_target: "{{ DH_HOME100_TARGET | default('home', true) }}"
+    home100_profile_json: "{{ lookup('ansible.builtin.env', 'DH_HA_SETTINGS_TEST' if home100_target == 'test' else 'DH_HA_SETTINGS_HOME') }}"
   tasks:
     - name: Require HOME and existing provisioning credential
       ansible.builtin.assert:
@@ -49,6 +50,22 @@
           - site.owner_slug is match('^[a-z][a-z0-9-]*$')
         fail_msg: HOME100_SITE_MISMATCH
 
+    - name: Decode saved installation profile
+      ansible.builtin.set_fact:
+        home100_profile: "{{ (home100_profile_json | from_json) if home100_profile_json | length > 0 else {} }}"
+      no_log: true
+
+    - name: Require matching settings for new installations or TEST
+      ansible.builtin.assert:
+        that:
+          - home100_profile | length > 0
+          - home100_profile.site_id == site_id
+          - home100_profile.target == home100_target
+          - home100_target != 'home' or home100_profile.owner_slug == site.owner_slug
+          - home100_profile.hostname is match('^ha-[a-z][a-z0-9-]{0,46}$')
+        fail_msg: HOME100_RUN_TASK99_WITH_MATCHING_PROFILE
+      when: home100_action == 'create' or home100_target == 'test' or home100_profile | length > 0
+
     - name: Register existing HOME PVE using pinned SSH identity
       ansible.builtin.add_host:
         name: home100_pve
@@ -64,6 +81,7 @@
         home100_owner: "{{ site.owner_slug }}"
         home100_action: "{{ home100_action }}"
         home100_target: "{{ home100_target }}"
+        home100_profile: "{{ home100_profile }}"
         home100_ha_ip: "{{ pve.ipv4.rsplit('.', 1)[0] ~ '.222' }}"
         home100_media_ip: "{{ pve.ipv4.rsplit('.', 1)[0] ~ '.223' }}"
       changed_when: false
@@ -75,6 +93,14 @@
     - name: Install or verify isolated test HAOS or new HOME VM
       ansible.builtin.include_tasks: ../tasks/home100-haos-create.yml
       when: home100_action == 'create' or home100_target == 'test'
+
+- name: "100 | Configure native HAOS hostname and Bonjour"
+  hosts: home100_managed
+  gather_facts: false
+  tasks:
+    - name: Apply saved profile hostname and native mDNS
+      ansible.builtin.include_tasks: ../tasks/home100-haos-discovery.yml
+      when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
 
 - name: "100 | Configure native HAOS backup storage"
   hosts: home100_production
