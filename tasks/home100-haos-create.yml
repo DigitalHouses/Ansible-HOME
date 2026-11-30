@@ -227,9 +227,9 @@
   ansible.builtin.assert:
     that:
       - "'name: ' ~ home100_vm_name in home100_vm_config.stdout_lines"
-      - home100_vm_config.stdout is search('(?m)^tags: .*' ~ home100_vm_tag)
-      - home100_vm_config.stdout is search('(?m)^scsi0: local-lvm:')
-      - home100_target != 'test' or 'onboot: 0' in home100_vm_config.stdout_lines
+      - "home100_vm_config.stdout is search('(?m)^tags: .*' ~ home100_vm_tag)"
+      - "home100_vm_config.stdout is search('(?m)^scsi0: local-lvm:')"
+      - "home100_target != 'test' or 'onboot: 0' in home100_vm_config.stdout_lines"
     fail_msg: HOME100_VM_IDENTITY_OR_DISK_MISMATCH
 
 - name: Wait for HAOS QEMU guest agent and native network API
