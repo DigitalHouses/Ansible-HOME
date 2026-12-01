@@ -14,6 +14,7 @@
       ansible.builtin.assert:
         that:
           - target in ['home', 'test']
+          - DH_HA_TELEMETRY_CONSENT | default('no') | string | lower in ['yes', 'no', 'true', 'false']
           - target != 'test' or site_id == 'serzhan-home'
           - DH_HA_HOME_NAME | default('') | trim | length > 0
           - DH_HA_OWNER_SLUG | default('') is match('^[a-z][a-z0-9-]{0,40}$')
@@ -58,6 +59,8 @@
           latitude: "{{ DH_HA_LATITUDE | float }}"
           longitude: "{{ DH_HA_LONGITUDE | float }}"
           elevation: "{{ DH_HA_ELEVATION | int }}"
+          telemetry_consent: "{{ DH_HA_TELEMETRY_CONSENT | default('no') | string | lower in ['yes', 'true'] }}"
+          telemetry_policy: 3
           unit_system: metric
           admin_username: serzhan_admin
           hostname: "{{ 'ha-' ~ DH_HA_OWNER_SLUG ~ ('-test' if target == 'test' else '') }}"
