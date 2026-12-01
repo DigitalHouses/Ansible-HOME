@@ -82,6 +82,21 @@
       when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
       no_log: true
 
+    - name: Read dedicated backup recovery key for fresh HOME
+      ansible.builtin.set_fact:
+        home100_backup_secret: "{{ DH_HA_BACKUP_PASSWORD | default('') }}"
+      when: home100_target == 'home' and home100_action == 'create'
+      no_log: true
+
+    - name: Require separately retained backup key before fresh HOME deployment
+      ansible.builtin.assert:
+        that:
+          - home100_backup_secret | length >= 8
+          - home100_backup_secret != home100_owner_secret
+          - home100_backup_secret != home100_admin_secret
+        fail_msg: HOME100_RUN_TASK05_WITH_DEDICATED_BACKUP_KEY
+      when: home100_target == 'home' and home100_action == 'create'
+
     - name: Register existing HOME PVE using pinned SSH identity
       ansible.builtin.add_host:
         name: home100_pve
@@ -400,6 +415,6 @@
       ansible.builtin.debug:
         msg: "HOME100=PASS {{ home100_effective_name }} //{{ home100_media_ip }}/{{ home100_share }} CIFS_WRITE_PASS"
 
-    - name: Configure TEST automatic backup only after verifying isolated SMB mount
+    - name: Configure automatic backup after verifying target SMB mount
       ansible.builtin.include_tasks: ../tasks/home100-test-backup.yml
-      when: home100_target == 'test'
+      when: home100_target == 'test' or home100_action == 'create'
