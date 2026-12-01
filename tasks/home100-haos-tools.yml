@@ -24,6 +24,31 @@
           test "$n" -lt 120
           sleep 5
         done
+        consent="$2"
+        case "$app" in
+          8133339d_digitalhouses_*)
+            if [ "$consent" != yes ]; then
+              printf 'HOME100_APP=PASS %s installed; activation requires consent changed=%s\n' "$app" "$changed"
+              exit 0
+            fi
+            if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.options.telemetry_enabled==true' >/dev/null; then
+              # Merge just this option into the existing app options via native API.
+              token=$(docker inspect --format '{% raw %}{{range .Config.Env}}{{println .}}{{end}}{% endraw %}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
+              ip=$(docker inspect --format '{% raw %}{{(index .NetworkSettings.Networks "hassio").IPAddress}}{% endraw %}' hassio_supervisor)
+              test -n "$token" && test -n "$ip"
+              umask 077
+              payload=$(mktemp)
+              trap 'rm -f "$payload"' EXIT HUP INT TERM
+              ha apps info "$app" --raw-json | jq -e '{options:(.data.options + {telemetry_enabled:true})}' > "$payload"
+              printf 'header = "Authorization: Bearer %s"\n' "$token" |
+                curl -fsS --config - --max-time 30 -H 'Content-Type: application/json' --data-binary "@$payload" "http://$ip/addons/$app/options" | jq -e '.result=="ok"' >/dev/null
+              ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.options.telemetry_enabled==true' >/dev/null
+              rm -f "$payload"
+              trap - EXIT HUP INT TERM
+              changed=1
+            fi
+            ;;
+        esac
         if [ "$app" != 45df7312_zigbee2mqtt ]; then
           if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; then
             if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="startup"' >/dev/null; then
@@ -59,6 +84,7 @@
         printf 'HOME100_APP=PASS %s changed=%s\n' "$app" "$changed"
       - sh
       - "{{ item }}"
+      - "{{ 'yes' if (home100_profile.telemetry_consent | default(false) | bool) and (home100_profile.telemetry_policy | default(0) | int == 3) else 'no' }}"
     expand_argument_vars: false
   loop:
     - core_mosquitto
@@ -102,7 +128,17 @@
       - |
         apps=$(ha apps list --raw-json)
         printf '%s\n' "$apps" | jq -e '.result=="ok"' >/dev/null
+        consent="$1"
+        shift
         for app in "$@"; do
+          case "$app" in
+            8133339d_digitalhouses_*)
+              if [ "$consent" != yes ]; then
+                printf '%s\n' "$apps" | jq -e --arg app "$app" 'any(.data.addons[]; .slug==$app)' >/dev/null
+                continue
+              fi
+              ;;
+          esac
           if [ "$app" = 45df7312_zigbee2mqtt ]; then
             printf '%s\n' "$apps" | jq -e --arg app "$app" 'any(.data.addons[]; .slug==$app and (.state=="stopped" or .state=="started"))' >/dev/null
           else
@@ -111,6 +147,7 @@
         done
         echo HOME100_BASELINE_APPS=PASS
       - sh
+      - "{{ 'yes' if (home100_profile.telemetry_consent | default(false) | bool) and (home100_profile.telemetry_policy | default(0) | int == 3) else 'no' }}"
       - core_mosquitto
       - 45df7312_zigbee2mqtt
       - a0d7b954_vscode
