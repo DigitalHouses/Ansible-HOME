@@ -32,6 +32,7 @@ mode=$(jq -r '.mode // "onboarding"' "$work/input")
 case "$mode" in
   onboarding) jq -e '.profile.owner_username != "serzhan_admin" and (.owner_password|length)>=8 and (.admin_password|length)>=8' "$work/input" >/dev/null ;;
   proxy_prepare|proxy_promote) jq -e '(.admin_password|length)>=8 and (.proxy | split("/") | length==2 and .[1]=="32" and (.[0] | split(".") | length==4 and all(.[]; length>0 and (explode | all(.[]; .>=48 and .<=57)) and (tonumber>=0 and tonumber<=255))))' "$work/input" >/dev/null ;;
+  test_backup) jq -e '(.admin_password|length)>=8' "$work/input" >/dev/null ;;
   settings) jq -e '(.admin_password|length)>=8 and (.internal_url|startswith("http://")) and .radius==100 and .time_zone=="Asia/Almaty"' "$work/input" >/dev/null ;;
   *) exit 1 ;;
 esac
@@ -119,6 +120,41 @@ ws() {
   wait_message "select(.id==$wsid and .type==\"result\")"
   jq -e '.success==true' "$work/reply" >/dev/null
 }
+if [ "$mode" = test_backup ]; then
+  phase=backup_login
+  login admin
+  open_ws
+  phase=backup_agents
+  printf '{"type":"backup/agents/info"}' > "$work/command"
+  ws
+  jq -e 'any(.result.agents[]; .agent_id=="hassio.local")' "$work/reply" >/dev/null
+  # Never use the production Backups mount on TEST.
+  jq '[.result.agents[].agent_id | select(.=="hassio.local" or .=="hassio.Backups_test")] | sort' "$work/reply" > "$work/agents"
+  phase=backup_read
+  printf '{"type":"backup/config/info"}' > "$work/command"
+  ws
+  jq -e 'all(.result.config.create_backup.agent_ids[]; .=="hassio.local" or .=="hassio.Backups_test")' "$work/reply" >/dev/null
+  jq --slurpfile ids "$work/agents" -n '{type:"backup/config/update",automatic_backups_configured:true,create_backup:{agent_ids:$ids[0],password:null},agents:($ids[0]|map({key:.,value:{protected:false,retention:null}})|from_entries),retention:{days:10,copies:null},schedule:{recurrence:"daily",days:[],time:"04:45:00"}}' > "$work/desired"
+  backup_matches() {
+    jq -e --slurpfile desired "$work/desired" ' .result.config as $c | $desired[0] as $d | $c.automatic_backups_configured==$d.automatic_backups_configured and ($c.create_backup.agent_ids|sort)==$d.create_backup.agent_ids and $c.create_backup.password==null and $c.retention==$d.retention and $c.schedule==$d.schedule and all($d.agents|keys[]; $c.agents[.]==$d.agents[.]) and $c.next_automatic_backup!=null' "$work/reply" >/dev/null
+  }
+  if ! backup_matches; then
+    phase=backup_update
+    cp "$work/desired" "$work/command"
+    ws
+    changed=1
+  fi
+  phase=backup_verify
+  printf '{"type":"backup/config/info"}' > "$work/command"
+  ws
+  backup_matches
+  next=$(jq -r '.result.config.next_automatic_backup' "$work/reply")
+  smb=$(jq -r 'if index("hassio.Backups_test") then "PASS" else "PENDING" end' "$work/agents")
+  close_ws
+  revoke
+  printf 'HOME100_TEST_BACKUP=PASS SMB=%s next=%s changed=%s\n' "$smb" "$next" "$changed"
+  exit 0
+fi
 if [ "$mode" = settings ]; then
   phase=settings_login
   login admin
