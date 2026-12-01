@@ -49,19 +49,15 @@
           - /bin/sh
           - -ec
           - |
+            ha apps list --raw-json | jq -c '[.data.addons[] | select(.slug | contains("digitalhouses")) | {slug,version,state}]'
+            docker ps -a --format '{% raw %}{{.Names}}{% endraw %}' | grep -i digitalhouses || true
             for app in sync recorder internet system_globals network presence zigbee_monitor; do
               product="digitalhouses_${app}_app"
-              container="addon_8133339d_${product}"
-              if ! docker inspect "$container" >/dev/null 2>&1; then
-                printf '%s CONTAINER_MISSING\n' "$product"
-                continue
-              fi
-              id=$(docker exec "$container" cat /data/telemetry.json 2>/dev/null | jq -er '.installation_id | strings | select(test("^[0-9a-fA-F-]{36}$"))') || {
-                printf '%s STATE_MISSING\n' "$product"
-                continue
-              }
+              container=$(docker ps -a --format '{% raw %}{{.Names}}{% endraw %}' | grep -E "^addon_.*_${product}$" | head -1)
+              if [ -z "$container" ]; then printf '%s CONTAINER_MISSING\n' "$product"; continue; fi
+              id=$(docker exec "$container" cat /data/telemetry.json 2>/dev/null | jq -er '.installation_id | strings | select(test("^[0-9a-fA-F-]{36}$"))') || { printf '%s STATE_MISSING\n' "$product"; continue; }
               printf '%s %s\n' "$product" "$id"
-            done
+
         expand_argument_vars: false
       register: identity
       changed_when: false
