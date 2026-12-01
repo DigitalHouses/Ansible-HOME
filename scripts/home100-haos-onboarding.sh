@@ -31,7 +31,7 @@ cat > "$work/input"
 mode=$(jq -r '.mode // "onboarding"' "$work/input")
 case "$mode" in
   onboarding) jq -e '.profile.owner_username != "serzhan_admin" and (.owner_password|length)>=8 and (.admin_password|length)>=8' "$work/input" >/dev/null ;;
-  proxy_prepare|proxy_promote) jq -e '(.admin_password|length)>=8 and (.proxy|test("^[0-9]+(\\.[0-9]+){3}/32$"))' "$work/input" >/dev/null ;;
+  proxy_prepare|proxy_promote) jq -e '(.admin_password|length)>=8 and (.proxy | split("/") | length==2 and .[1]=="32" and (.[0] | split(".") | length==4 and all(.[]; length>0 and (explode | all(.[]; .>=48 and .<=57)) and (tonumber>=0 and tonumber<=255))))' "$work/input" >/dev/null ;;
   *) exit 1 ;;
 esac
 port=$(ha core info --raw-json | jq -er '.data.port')
