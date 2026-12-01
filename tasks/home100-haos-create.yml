@@ -304,8 +304,9 @@
 
 - name: Wait for native Home Assistant onboarding or login endpoint
   ansible.builtin.uri:
-    url: "http://{{ home100_guest_ip }}:8123/"
+    url: "http://{{ home100_guest_ip }}/"
     status_code: [200, 302, 401]
+    follow_redirects: none
     timeout: 10
     use_proxy: false
   register: home100_web
@@ -316,4 +317,4 @@
 
 - name: Report actual HAOS VM and onboarding URL
   ansible.builtin.debug:
-    msg: "HOME100_HAOS=PASS VM{{ home100_vmid }} {{ home100_vm_name }} http://{{ home100_guest_ip }}:8123/ ({{ home100_target }})"
+    msg: "HOME100_HAOS=PASS VM{{ home100_vmid }} {{ home100_vm_name }} http://{{ home100_guest_ip }}/ ({{ home100_target }})"
