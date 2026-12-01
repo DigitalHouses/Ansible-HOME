@@ -28,7 +28,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 cat > "$work/input"
-jq -e '.profile.owner_username != "serzhan_admin" and (.owner_password|length)>=8 and (.admin_password|length)>=8 and .owner_password != .admin_password' "$work/input" >/dev/null
+jq -e '.profile.owner_username != "serzhan_admin" and (.owner_password|length)>=8 and (.admin_password|length)>=8' "$work/input" >/dev/null
 port=$(ha core info --raw-json | jq -er '.data.port')
 case "$port" in ''|*[!0-9]*) exit 1;; esac
 base="http://127.0.0.1:$port"

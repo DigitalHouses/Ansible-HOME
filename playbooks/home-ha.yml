@@ -78,8 +78,7 @@
         that:
           - home100_owner_secret | length >= 8
           - home100_admin_secret | length >= 8
-          - home100_owner_secret != home100_admin_secret
-        fail_msg: HOME100_RUN_TASK05_WITH_DISTINCT_OWNER_AND_ADMIN_PASSWORDS
+        fail_msg: HOME100_RUN_TASK05_WITH_OWNER_AND_ADMIN_PASSWORDS
       when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
       no_log: true
 
