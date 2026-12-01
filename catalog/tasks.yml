@@ -325,7 +325,7 @@ tasks:
       - {name: DH_HA_LONGITUDE, title: "Долгота", type: "", target: "", required: true, values: []}
       - {name: DH_HA_ELEVATION, title: "Высота над уровнем моря, м", type: "", target: "", required: true, values: []}
       - name: DH_HA_TELEMETRY_CONSENT
-        title: "DigitalHouses — согласие на передачу статистики (Telemetry Policy 3, https://github.com/DigitalHouses/dh-app-libraries)"
+        title: "DigitalHouses — согласие на передачу статистики (Telemetry Policy 3, https://github.com/DigitalHouses/home-assistant-apps/blob/main/docs/standards/PRODUCT_TELEMETRY_POLICY.md)"
         type: enum
         target: ""
         required: true
