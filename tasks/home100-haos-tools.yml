@@ -1,0 +1,57 @@
+---
+- name: Install and start requested HAOS administrative apps
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - "{{ '2299' if home100_target == 'test' else '2222' }}"
+      - --timeout
+      - '900'
+      - --
+      - /bin/sh
+      - -ec
+      - |
+        app="$1"
+        changed=0
+        if ! ha apps list --raw-json | jq -e --arg app "$app" '.result=="ok" and any(.data.addons[]; .slug==$app)' >/dev/null; then
+          ha store apps install "$app" --raw-json | jq -e '.result=="ok"' >/dev/null
+          changed=1
+        fi
+        n=0
+        until ha apps list --raw-json | jq -e --arg app "$app" '.result=="ok" and any(.data.addons[]; .slug==$app)' >/dev/null; do
+          n=$((n+1))
+          test "$n" -lt 120
+          sleep 5
+        done
+        if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; then
+          ha apps start "$app" --raw-json | jq -e '.result=="ok"' >/dev/null
+          changed=1
+        fi
+        n=0
+        until ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started" and .data.ingress==true' >/dev/null; do
+          n=$((n+1))
+          test "$n" -lt 30
+          sleep 5
+        done
+        printf 'HOME100_APP=PASS %s changed=%s\n' "$app" "$changed"
+      - sh
+      - "{{ item }}"
+    expand_argument_vars: false
+  loop:
+    - a0d7b954_vscode
+    - 9cf1ea8f_mqtt_explorer
+    - 77b2833f_pgadmin4
+  register: home100_tools
+  changed_when: "'changed=1' in ((home100_tools.stdout | from_json)['out-data'] | default(''))"
+  failed_when: >-
+    home100_tools.rc != 0 or
+    (home100_tools.stdout | from_json).exitcode | default(1) != 0 or
+    'HOME100_APP=PASS' not in ((home100_tools.stdout | from_json)['out-data'] | default(''))
+
+- name: Report verified administrative apps
+  ansible.builtin.debug:
+    msg: "{{ (item.stdout | from_json)['out-data'] | trim }}"
+  loop: "{{ home100_tools.results }}"
+  loop_control:
+    label: "{{ item.item }}"
