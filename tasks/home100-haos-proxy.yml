@@ -59,7 +59,9 @@
       - proxy_prepare.rc == 0
       - (proxy_prepare.stdout | from_json).exitcode | default(1) == 0
       - "((proxy_prepare.stdout | from_json)['out-data'] | default('')) is search('HOME100_PROXY=(PASS|TRIAL)')"
-    fail_msg: HOME100_PROXY_PREPARE_FAILED (unrelated pending configuration is never replaced)
+    fail_msg: >-
+      HOME100_PROXY_PREPARE_FAILED
+      {{ (((proxy_prepare.stdout | from_json)['out-data'] | default('')) | regex_search('HOME100_ONBOARDING=FAIL stage=[a-z_]+')) | default('transport_or_api_failure', true) if proxy_prepare.rc == 0 else 'transport_failure' }}
   when: proxy_prepare is not skipped
 
 - name: Determine whether native pending config requires confirmation
