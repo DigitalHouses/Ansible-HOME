@@ -25,18 +25,18 @@
           sleep 5
         done
         if [ "$app" != 45df7312_zigbee2mqtt ]; then
-        if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; then
-          if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="startup"' >/dev/null; then
-            ha apps start "$app" --raw-json | jq -e '.result=="ok"' >/dev/null || echo "Start request returned an error; checking actual state" >&2
+          if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; then
+            if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="startup"' >/dev/null; then
+              ha apps start "$app" --raw-json | jq -e '.result=="ok"' >/dev/null || echo "Start request returned an error; checking actual state" >&2
+            fi
+            changed=1
           fi
-          changed=1
-        fi
-        n=0
-        until ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; do
-          n=$((n+1))
-          test "$n" -lt 30
-          sleep 5
-        done
+          n=0
+          until ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; do
+            n=$((n+1))
+            test "$n" -lt 30
+            sleep 5
+          done
         fi
         # Zigbee2MQTT is installed but not started without coordinator onboarding.
         if [ "$app" = 45df7312_zigbee2mqtt ] && ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="stopped" and .data.boot=="auto" and ((.data.options.serial // {}) | length)==0' >/dev/null; then
@@ -86,3 +86,47 @@
   loop: "{{ home100_tools.results }}"
   loop_control:
     label: "{{ item.item }}"
+
+- name: Verify all baseline apps after initial startup has settled
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - "{{ '2299' if home100_target == 'test' else '2222' }}"
+      - --timeout
+      - '60'
+      - --
+      - /bin/sh
+      - -ec
+      - |
+        apps=$(ha apps list --raw-json)
+        printf '%s\n' "$apps" | jq -e '.result=="ok"' >/dev/null
+        for app in "$@"; do
+          if [ "$app" = 45df7312_zigbee2mqtt ]; then
+            printf '%s\n' "$apps" | jq -e --arg app "$app" 'any(.data.addons[]; .slug==$app and (.state=="stopped" or .state=="started"))' >/dev/null
+          else
+            printf '%s\n' "$apps" | jq -e --arg app "$app" 'any(.data.addons[]; .slug==$app and .state=="started")' >/dev/null || { echo "HOME100_APP_NOT_RUNNING $app"; exit 1; }
+          fi
+        done
+        echo HOME100_BASELINE_APPS=PASS
+      - sh
+      - core_mosquitto
+      - 45df7312_zigbee2mqtt
+      - a0d7b954_vscode
+      - 9cf1ea8f_mqtt_explorer
+      - 77b2833f_pgadmin4
+      - 8133339d_digitalhouses_sync_app
+      - 8133339d_digitalhouses_recorder_app
+      - 8133339d_digitalhouses_internet_app
+      - 8133339d_digitalhouses_system_globals_app
+      - 8133339d_digitalhouses_network_app
+      - 8133339d_digitalhouses_presence_app
+      - 8133339d_digitalhouses_zigbee_monitor_app
+    expand_argument_vars: false
+  register: home100_baseline_verify
+  changed_when: false
+  failed_when: >-
+    home100_baseline_verify.rc != 0 or
+    (home100_baseline_verify.stdout | from_json).exitcode | default(1) != 0 or
+    'HOME100_BASELINE_APPS=PASS' not in ((home100_baseline_verify.stdout | from_json)['out-data'] | default(''))
