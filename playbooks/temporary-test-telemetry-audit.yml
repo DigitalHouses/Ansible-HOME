@@ -1,0 +1,70 @@
+---
+- name: Identify isolated TEST telemetry installations
+  hosts: runner
+  connection: local
+  gather_facts: false
+  vars_files: [/etc/digitalhouses/pve.yml]
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - pve.ipv4 == '192.168.11.220'
+          - lookup('ansible.builtin.file', '/etc/digitalhouses/site-id') | trim == 'serzhan-home'
+    - ansible.builtin.add_host:
+        name: test_pve
+        ansible_host: "{{ pve.ipv4 }}"
+        ansible_user: root
+        ansible_connection: ssh
+        ansible_python_interpreter: /usr/bin/python3
+        ansible_ssh_private_key_file: /var/lib/semaphore/.ssh/id_ed25519
+        ansible_ssh_common_args: "-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/var/lib/semaphore/.ssh/known_hosts"
+        expected_node: "{{ pve.node }}"
+      changed_when: false
+
+- name: Read only TEST VM2299 app identities
+  hosts: test_pve
+  gather_facts: false
+  tasks:
+    - ansible.builtin.command: hostname -s
+      register: node_name
+      changed_when: false
+    - ansible.builtin.assert:
+        that: node_name.stdout | trim == expected_node
+    - name: Read TEST VM configuration
+      ansible.builtin.command: qm config 2299
+      register: vm_config
+      changed_when: false
+    - ansible.builtin.assert:
+        that:
+          - vm_config.stdout is search('(?im)^name:.*test')
+    - name: Read installed app telemetry IDs only
+      ansible.builtin.command:
+        argv:
+          - qm
+          - guest
+          - exec
+          - '2299'
+          - --timeout
+          - '45'
+          - --
+          - /bin/sh
+          - -ec
+          - |
+            for app in sync recorder internet system_globals network presence zigbee_monitor; do
+              product="digitalhouses_${app}_app"
+              f="/mnt/data/supervisor/addons/data/8133339d_${product}/telemetry.json"
+              if [ ! -f "$f" ]; then
+                printf '%s MISSING\n' "$product"
+                continue
+              fi
+              id=$(jq -er '.installation_id | strings | select(test("^[0-9a-fA-F-]{36}$"))' "$f")
+              printf '%s %s\n' "$product" "$id"
+            done
+        expand_argument_vars: false
+      register: identity
+      changed_when: false
+    - ansible.builtin.assert:
+        that:
+          - identity.rc == 0
+          - (identity.stdout | from_json).exitcode == 0
+    - ansible.builtin.debug:
+        msg: "{{ (identity.stdout | from_json)['out-data'].splitlines() }}"
