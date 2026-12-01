@@ -24,6 +24,7 @@
           test "$n" -lt 120
           sleep 5
         done
+        if [ "$app" != 45df7312_zigbee2mqtt ]; then
         if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; then
           if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="startup"' >/dev/null; then
             ha apps start "$app" --raw-json | jq -e '.result=="ok"' >/dev/null || echo "Start request returned an error; checking actual state" >&2
@@ -36,6 +37,16 @@
           test "$n" -lt 30
           sleep 5
         done
+        fi
+        # Zigbee2MQTT is installed but not started without coordinator onboarding.
+        if [ "$app" = 45df7312_zigbee2mqtt ] && ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="stopped" and .data.boot=="auto" and ((.data.options.serial // {}) | length)==0' >/dev/null; then
+          token=$(docker inspect --format '{% raw %}{{range .Config.Env}}{{println .}}{{end}}{% endraw %}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
+          ip=$(docker inspect --format '{% raw %}{{(index .NetworkSettings.Networks "hassio").IPAddress}}{% endraw %}' hassio_supervisor)
+          test -n "$token" && test -n "$ip"
+          printf 'header = "Authorization: Bearer %s"\n' "$token" |
+            curl -fsS --config - --max-time 30 -H 'Content-Type: application/json' --data '{"boot":"manual"}' "http://$ip/addons/$app/options" | jq -e '.result=="ok"' >/dev/null
+          changed=1
+        fi
         if ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.ingress==true and .data.ingress_panel!=true' >/dev/null; then
           token=$(docker inspect --format '{% raw %}{{range .Config.Env}}{{println .}}{{end}}{% endraw %}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
           ip=$(docker inspect --format '{% raw %}{{(index .NetworkSettings.Networks "hassio").IPAddress}}{% endraw %}' hassio_supervisor)
@@ -44,12 +55,14 @@
             curl -fsS --config - --max-time 30 -H 'Content-Type: application/json' --data '{"ingress_panel":true}' "http://$ip/addons/$app/options" | jq -e '.result=="ok"' >/dev/null
           changed=1
         fi
-        ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started" and (if .data.ingress==true then .data.ingress_panel==true else true end)' >/dev/null
+        ha apps info "$app" --raw-json | jq -e --arg app "$app" '.result=="ok" and (if $app=="45df7312_zigbee2mqtt" then (.data.state=="stopped" or .data.state=="started") else .data.state=="started" end) and (if .data.ingress==true then .data.ingress_panel==true else true end)' >/dev/null
         printf 'HOME100_APP=PASS %s changed=%s\n' "$app" "$changed"
       - sh
       - "{{ item }}"
     expand_argument_vars: false
   loop:
+    - core_mosquitto
+    - 45df7312_zigbee2mqtt
     - a0d7b954_vscode
     - 9cf1ea8f_mqtt_explorer
     - 77b2833f_pgadmin4
