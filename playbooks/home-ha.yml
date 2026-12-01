@@ -156,6 +156,14 @@
       ansible.builtin.include_tasks: ../tasks/home100-haos-settings.yml
       when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
 
+- name: "100 | Install initial HAOS administrative apps"
+  hosts: home100_managed
+  gather_facts: false
+  tasks:
+    - name: Ensure Studio Code Server, MQTT Explorer and pgAdmin4
+      ansible.builtin.include_tasks: ../tasks/home100-haos-tools.yml
+      when: home100_target == 'test' or home100_action == 'create'
+
 - name: "100 | Enable initial HAOS Packages"
   hosts: home100_managed
   gather_facts: false
