@@ -1,5 +1,5 @@
 ---
-- name: Prepare isolated TEST-only SMB share with native Samba usershare CLI
+- name: Prepare target HAOS backup directory and SMB share with native Samba usershare CLI
   ansible.builtin.command:
     argv:
       - qm
@@ -13,8 +13,12 @@
       - -ec
       - |
         owner="$1"
-        share=Backups-test
-        path="/$owner-pool/backups-test"
+        share="$2"
+        folder="$3"
+        case "$share:$folder" in Backups-ha:ha|Backups-ha-test:ha-test) ;; *) exit 1;; esac
+        base="/$owner-pool/backups"
+        test -d "$base" && test ! -L "$base"
+        path="$base/$folder"
         changed=0
         test "$(testparm -s --parameter-name='usershare max shares' 2>/dev/null)" -gt 0
         if testparm -s --section-name="$share" >/dev/null 2>&1; then
@@ -25,15 +29,19 @@
         test -n "$server"
         acl="$server\\${owner}_admin:F"
         info=$(net usershare info "$share")
+        if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+          mkdir -m 0770 "$path"
+          changed=1
+        fi
+        test -d "$path" && test ! -L "$path"
+        test "$(stat -c '%U' "$path")" = root
+        if [ "$(stat -c '%G:%a' "$path")" != backup_group:2770 ]; then
+          chgrp backup_group "$path"
+          chmod 2770 "$path"
+          changed=1
+        fi
         if [ -z "$info" ]; then
-          if [ ! -e "$path" ] && [ ! -L "$path" ]; then
-            mkdir -m 0770 "$path"
-            chgrp backup_group "$path"
-            chmod 2770 "$path"
-          fi
-          test -d "$path" && test ! -L "$path"
-          test "$(stat -c '%U:%G:%a' "$path")" = root:backup_group:2770
-          net usershare add "$share" "$path" 'Isolated HAOS TEST backups' "$acl" guest_ok=n
+          net usershare add "$share" "$path" "HAOS $folder backups" "$acl" guest_ok=n
           changed=1
         fi
         test -d "$path" && test ! -L "$path"
@@ -43,12 +51,14 @@
         printf '%s\n' "$info" | grep -Fxi 'guest_ok=n' >/dev/null
         actual=$(printf '%s\n' "$info" | sed -n 's/^usershare_acl=//p' | sed 's/,$//')
         test "$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$acl" | tr '[:upper:]' '[:lower:]')"
-        printf 'HOME100_TEST_SHARE=PASS changed=%s\n' "$changed"
+        printf 'HOME100_HA_SHARE=PASS changed=%s\n' "$changed"
       - sh
       - "{{ home100_owner }}"
-  register: home100_test_share
-  changed_when: "'changed=1' in ((home100_test_share.stdout | from_json)['out-data'] | default(''))"
+      - "{{ home100_share }}"
+      - "{{ home100_backup_folder }}"
+  register: home100_ha_share
+  changed_when: "'changed=1' in ((home100_ha_share.stdout | from_json)['out-data'] | default(''))"
   failed_when: >-
-    home100_test_share.rc != 0 or
-    (home100_test_share.stdout | from_json).exitcode | default(1) != 0 or
-    'HOME100_TEST_SHARE=PASS' not in ((home100_test_share.stdout | from_json)['out-data'] | default(''))
+    home100_ha_share.rc != 0 or
+    (home100_ha_share.stdout | from_json).exitcode | default(1) != 0 or
+    'HOME100_HA_SHARE=PASS' not in ((home100_ha_share.stdout | from_json)['out-data'] | default(''))
