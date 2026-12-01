@@ -53,7 +53,7 @@
       - -ec
       - |
         changed=0
-        for repo in https://github.com/zigbee2mqtt/hassio-zigbee2mqtt https://github.com/DigitalHouses/home-assistant-apps; do
+        for repo in https://github.com/zigbee2mqtt/hassio-zigbee2mqtt https://github.com/DigitalHouses/home-assistant-apps https://github.com/expaso/hassos-addons https://github.com/GollumDom/addon-repository; do
           if ! ha store --raw-json | jq -e --arg repo "$repo" '.result=="ok" and any(.data.repositories[]; .source==$repo)' >/dev/null; then
             ha store add "$repo" --raw-json | jq -e '.result=="ok"' >/dev/null
             changed=1
@@ -70,5 +70,5 @@
 
 - name: Report verified app repositories
   ansible.builtin.debug:
-    msg: HOME100_REPOSITORIES=PASS Zigbee2MQTT and DigitalHouses
+    msg: HOME100_REPOSITORIES=PASS Zigbee2MQTT, DigitalHouses, pgAdmin4 and MQTT Explorer
 
