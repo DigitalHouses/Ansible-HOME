@@ -1,5 +1,5 @@
 ---
-- name: Install and start requested HAOS administrative apps
+- name: Install and start baseline HAOS apps
   ansible.builtin.command:
     argv:
       - qm
@@ -31,20 +31,20 @@
           changed=1
         fi
         n=0
-        until ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started" and .data.ingress==true' >/dev/null; do
+        until ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; do
           n=$((n+1))
           test "$n" -lt 30
           sleep 5
         done
-        if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.ingress_panel==true' >/dev/null; then
+        if ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.ingress==true and .data.ingress_panel!=true' >/dev/null; then
           token=$(docker inspect --format '{% raw %}{{range .Config.Env}}{{println .}}{{end}}{% endraw %}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
           ip=$(docker inspect --format '{% raw %}{{(index .NetworkSettings.Networks "hassio").IPAddress}}{% endraw %}' hassio_supervisor)
           test -n "$token" && test -n "$ip"
           printf 'header = "Authorization: Bearer %s"\n' "$token" |
-            curl -fsS --config - --max-time 30 -H 'Content-Type: application/json' --data '{"ingress_panel":true}' "http://$ip/apps/$app/options" | jq -e '.result=="ok"' >/dev/null
+            curl -fsS --config - --max-time 30 -H 'Content-Type: application/json' --data '{"ingress_panel":true}' "http://$ip/addons/$app/options" | jq -e '.result=="ok"' >/dev/null
           changed=1
         fi
-        ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started" and .data.ingress_panel==true' >/dev/null
+        ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started" and (if .data.ingress==true then .data.ingress_panel==true else true end)' >/dev/null
         printf 'HOME100_APP=PASS %s changed=%s\n' "$app" "$changed"
       - sh
       - "{{ item }}"
@@ -53,6 +53,13 @@
     - a0d7b954_vscode
     - 9cf1ea8f_mqtt_explorer
     - 77b2833f_pgadmin4
+    - 8133339d_digitalhouses_sync_app
+    - 8133339d_digitalhouses_recorder_app
+    - 8133339d_digitalhouses_internet_app
+    - 8133339d_digitalhouses_system_globals_app
+    - 8133339d_digitalhouses_network_app
+    - 8133339d_digitalhouses_presence_app
+    - 8133339d_digitalhouses_zigbee_monitor_app
   register: home100_tools
   changed_when: "'changed=1' in ((home100_tools.stdout | from_json)['out-data'] | default(''))"
   failed_when: >-
@@ -60,7 +67,7 @@
     (home100_tools.stdout | from_json).exitcode | default(1) != 0 or
     'HOME100_APP=PASS' not in ((home100_tools.stdout | from_json)['out-data'] | default(''))
 
-- name: Report verified administrative apps
+- name: Report verified baseline apps
   ansible.builtin.debug:
     msg: "{{ (item.stdout | from_json)['out-data'] | trim }}"
   loop: "{{ home100_tools.results }}"
