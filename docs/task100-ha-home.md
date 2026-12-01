@@ -26,3 +26,10 @@ Task 100 uses the selected profile and task 05 secrets; initial owner through na
 
 ### Native HTTP proxy and standard port
 HAOS HOME and TEST use native port 80. Task 100 uses the actual HOME PVE address as the narrow trusted proxy (/32), preserves all existing HTTP settings and trusted proxies, stages the change using Core HTTP WebSocket API, verifies forwarded HTTP from PVE, then promotes the verified pending config. Native Core restart occurs only when a configuration change is required; native automatic rollback protects an unconfirmed change. No Cloudflare route or tunnel is created by task 100; publishing and mTLS remain task 70. Existing production with working forwarded HTTP and no new administrator credential is not restarted. No direct .storage edits.
+
+### Initial settings and TEST acceptance (2026-12-01)
+Semaphore run 309 verified native HTTP proxy staging, actual forwarded HTTP 200 and promotion on isolated VM2299. Run 311 verified Core internal URL on actual guest IP and port 80, Home Zone radius 100 m, Asia/Almaty, Zigbee2MQTT and DigitalHouses store repositories. New disk SSD emulation and discard are Create-only; real fresh Create acceptance is still required. Existing Update never changes disks.
+
+Under S26, Packages remain blocked: HA Core 2026.11.3 loads packages from the YAML configuration and no supported enabling API was identified. Do not write configuration.yaml or .storage as a workaround.
+
+TEST backup destination must be separate SMB share Backups-test (native HA mount name Backups_test), never production Backups. Media VM2223 currently has only Backups, and Samba uses file configuration with registry shares disabled. Do not change the running Samba configuration or attach the production share to TEST to bypass this blocker. The TEST-only Core API backup step configures daily 04:45, 10 days, no password protection, local agent plus the isolated test agent when available; preserve existing backup content selection. Reports SMB=PENDING until the separate agent exists. This is not full SMB acceptance. Existing production backup policy and archives remain untouched.
