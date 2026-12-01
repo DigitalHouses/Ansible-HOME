@@ -32,6 +32,7 @@ mode=$(jq -r '.mode // "onboarding"' "$work/input")
 case "$mode" in
   onboarding) jq -e '.profile.owner_username != "serzhan_admin" and (.owner_password|length)>=8 and (.admin_password|length)>=8' "$work/input" >/dev/null ;;
   proxy_prepare|proxy_promote) jq -e '(.admin_password|length)>=8 and (.proxy | split("/") | length==2 and .[1]=="32" and (.[0] | split(".") | length==4 and all(.[]; length>0 and (explode | all(.[]; .>=48 and .<=57)) and (tonumber>=0 and tonumber<=255))))' "$work/input" >/dev/null ;;
+  settings) jq -e '(.admin_password|length)>=8 and (.internal_url|startswith("http://")) and .radius==100 and .time_zone=="Asia/Almaty"' "$work/input" >/dev/null ;;
   *) exit 1 ;;
 esac
 port=$(ha core info --raw-json | jq -er '.data.port')
@@ -118,6 +119,30 @@ ws() {
   wait_message "select(.id==$wsid and .type==\"result\")"
   jq -e '.success==true' "$work/reply" >/dev/null
 }
+if [ "$mode" = settings ]; then
+  phase=settings_login
+  login admin
+  open_ws
+  phase=settings_read
+  printf '{"type":"get_config"}' > "$work/command"
+  ws
+  jq '.result | {internal_url,radius,time_zone}' "$work/reply" > "$work/current"
+  jq '{internal_url,radius,time_zone}' "$work/input" > "$work/desired"
+  if ! jq -e --slurpfile desired "$work/desired" '.==$desired[0]' "$work/current" >/dev/null; then
+    phase=settings_update
+    jq '.+{type:"config/core/update"}' "$work/desired" > "$work/command"
+    ws
+    changed=1
+  fi
+  phase=settings_verify
+  printf '{"type":"get_config"}' > "$work/command"
+  ws
+  jq -e --slurpfile desired "$work/desired" '(.result | {internal_url,radius,time_zone})==$desired[0]' "$work/reply" >/dev/null
+  close_ws
+  revoke
+  printf 'HOME100_SETTINGS=PASS changed=%s\n' "$changed"
+  exit 0
+fi
 if [ "$mode" != onboarding ]; then
   phase=proxy_login
   login admin
