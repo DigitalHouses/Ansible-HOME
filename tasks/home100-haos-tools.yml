@@ -15,7 +15,7 @@
         app="$1"
         changed=0
         if ! ha apps list --raw-json | jq -e --arg app "$app" '.result=="ok" and any(.data.addons[]; .slug==$app)' >/dev/null; then
-          ha store apps install "$app" --raw-json | jq -e '.result=="ok"' >/dev/null
+          ha store apps install "$app" --raw-json | jq -e '.result=="ok"' >/dev/null || echo "Install request returned an error; checking actual state" >&2
           changed=1
         fi
         n=0
@@ -25,7 +25,9 @@
           sleep 5
         done
         if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started"' >/dev/null; then
-          ha apps start "$app" --raw-json | jq -e '.result=="ok"' >/dev/null
+          if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="startup"' >/dev/null; then
+            ha apps start "$app" --raw-json | jq -e '.result=="ok"' >/dev/null || echo "Start request returned an error; checking actual state" >&2
+          fi
           changed=1
         fi
         n=0
@@ -35,8 +37,8 @@
           sleep 5
         done
         if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.ingress_panel==true' >/dev/null; then
-          token=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
-          ip=$(docker inspect --format '{{(index .NetworkSettings.Networks "hassio").IPAddress}}' hassio_supervisor)
+          token=$(docker inspect --format '{% raw %}{{range .Config.Env}}{{println .}}{{end}}{% endraw %}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
+          ip=$(docker inspect --format '{% raw %}{{(index .NetworkSettings.Networks "hassio").IPAddress}}{% endraw %}' hassio_supervisor)
           test -n "$token" && test -n "$ip"
           printf 'header = "Authorization: Bearer %s"\n' "$token" |
             curl -fsS --config - --max-time 30 -H 'Content-Type: application/json' --data '{"ingress_panel":true}' "http://$ip/apps/$app/options" | jq -e '.result=="ok"' >/dev/null
