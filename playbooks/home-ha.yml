@@ -142,10 +142,12 @@
       when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
 
 - name: "100 | Configure native HAOS backup storage"
-  hosts: home100_production
+  hosts: home100_managed
   gather_facts: false
   vars:
-    home100_mount_name: Backups
+    home100_mount_name: "{{ 'Backups_test' if home100_target == 'test' else 'Backups' }}"
+    home100_share: "{{ 'Backups-test' if home100_target == 'test' else 'Backups' }}"
+    home100_backup_vmid: "{{ '2299' if home100_target == 'test' else '2222' }}"
     home100_mount_transport: |
       set -eu
       token=$(docker inspect --format '{% raw %}{{range .Config.Env}}{{println .}}{{end}}{% endraw %}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
@@ -173,9 +175,13 @@
         media_config.rc != 0 or
         ('name: mediaserver-' ~ home100_owner) not in media_config.stdout_lines
 
+    - name: Ensure separate TEST share through native Samba Usershare CLI
+      ansible.builtin.include_tasks: ../tasks/home100-test-share.yml
+      when: home100_target == 'test'
+
     - name: Read existing Supervisor mounts
       ansible.builtin.command:
-        argv: [qm, guest, exec, '2222', --timeout, '60', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, GET]
+        argv: [qm, guest, exec, "{{ home100_backup_vmid }}", --timeout, '60', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, GET]
       register: mounts_before
       changed_when: false
       failed_when: >-
@@ -190,13 +196,14 @@
           {{ ((mounts_before.stdout | from_json)['out-data'] | from_json).data.mounts
             | selectattr('type', 'equalto', 'cifs') | selectattr('usage', 'equalto', 'backup')
             | selectattr('server', 'equalto', home100_media_ip)
-            | selectattr('share', 'equalto', 'Backups') | list }}
+            | selectattr('share', 'equalto', home100_share) | list }}
       no_log: true
 
     - name: Refuse ambiguous or conflicting existing storage without replacing it
       ansible.builtin.assert:
         that:
           - home100_matching | length <= 1
+          - home100_target != 'test' or (home100_matching | length == 0 or home100_matching[0].name == home100_mount_name)
           - home100_named | length == 0 or (home100_matching | length == 1 and home100_matching[0].name == home100_mount_name)
         fail_msg: HOME100_EXISTING_STORAGE_CONFLICT
 
@@ -244,9 +251,10 @@
               - --
               - /bin/sh
               - -ec
-              - 'smbclient //127.0.0.1/Backups -A "$1" -c quit >/dev/null 2>&1'
+              - 'smbclient "//127.0.0.1/$2" -A "$1" -c quit >/dev/null 2>&1'
               - sh
               - "/{{ home100_owner }}-pool/digitalhouses/credentials/{{ home100_owner }}_admin.txt"
+              - "{{ home100_share }}"
           register: home100_smb_auth
           changed_when: false
           failed_when: false
@@ -274,10 +282,10 @@
 
         - name: Register Backup storage through native Supervisor API
           ansible.builtin.command:
-            argv: [qm, guest, exec, '2222', --timeout, '210', --pass-stdin, '1', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, POST, /mounts]
+            argv: [qm, guest, exec, "{{ home100_backup_vmid }}", --timeout, '210', --pass-stdin, '1', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, POST, /mounts]
             stdin: >-
               {{ {'name': home100_mount_name, 'type': 'cifs', 'usage': 'backup',
-                  'server': home100_media_ip, 'share': 'Backups',
+                  'server': home100_media_ip, 'share': home100_share,
                   'username': home100_owner ~ '_admin', 'password': home100_credential[1][9:]} | to_json }}
             expand_argument_vars: false
           register: mount_created
@@ -289,7 +297,7 @@
 
     - name: Recover an existing unavailable mount through Supervisor
       ansible.builtin.command:
-        argv: [qm, guest, exec, '2222', --timeout, '210', --pass-stdin, '1', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, POST, "/mounts/{{ home100_effective_name }}/reload"]
+        argv: [qm, guest, exec, "{{ home100_backup_vmid }}", --timeout, '210', --pass-stdin, '1', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, POST, "/mounts/{{ home100_effective_name }}/reload"]
         stdin: '{}'
         expand_argument_vars: false
       register: mount_reloaded
@@ -306,7 +314,7 @@
           - qm
           - guest
           - exec
-          - '2222'
+          - "{{ home100_backup_vmid }}"
           - --timeout
           - '45'
           - --
@@ -315,7 +323,7 @@
           - |
             path="/mnt/data/supervisor/mounts/$1"
             timeout 15 ls -ld "$path/." >/dev/null
-            awk -v p="$path" -v src="//$2/Backups" '$5==p {for(i=7;i<=NF;i++) if($i=="-" && $(i+1)=="cifs" && $(i+2)==src) found=1} END{exit !found}' /proc/self/mountinfo
+            awk -v p="$path" -v src="//$2/$3" '$5==p {for(i=7;i<=NF;i++) if($i=="-" && $(i+1)=="cifs" && $(i+2)==src) found=1} END{exit !found}' /proc/self/mountinfo
             probe=$(mktemp "$path/.dh-home100-probe.XXXXXX")
             trap 'rm -f "$probe"' EXIT HUP INT TERM
             printf 'HOME100\n' > "$probe"
@@ -326,6 +334,7 @@
           - sh
           - "{{ home100_effective_name }}"
           - "{{ home100_media_ip }}"
+          - "{{ home100_share }}"
       register: mount_probe
       changed_when: false
       failed_when: >-
@@ -334,7 +343,7 @@
 
     - name: Confirm Supervisor reports mounted Backup storage
       ansible.builtin.command:
-        argv: [qm, guest, exec, '2222', --timeout, '60', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, GET]
+        argv: [qm, guest, exec, "{{ home100_backup_vmid }}", --timeout, '60', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, GET]
       register: mounts_after
       changed_when: false
       failed_when: >-
@@ -343,10 +352,14 @@
         (((mounts_after.stdout | from_json)['out-data'] | from_json).data.mounts
           | selectattr('name', 'equalto', home100_effective_name)
           | selectattr('usage', 'equalto', 'backup') | selectattr('type', 'equalto', 'cifs')
-          | selectattr('server', 'equalto', home100_media_ip) | selectattr('share', 'equalto', 'Backups')
+          | selectattr('server', 'equalto', home100_media_ip) | selectattr('share', 'equalto', home100_share)
           | selectattr('state', 'equalto', 'active') | list | length) != 1
       no_log: true
 
     - name: Report verified backup destination
       ansible.builtin.debug:
-        msg: "HOME100=PASS {{ home100_effective_name }} //{{ home100_media_ip }}/Backups CIFS_WRITE_PASS"
+        msg: "HOME100=PASS {{ home100_effective_name }} //{{ home100_media_ip }}/{{ home100_share }} CIFS_WRITE_PASS"
+
+    - name: Configure TEST automatic backup only after verifying isolated SMB mount
+      ansible.builtin.include_tasks: ../tasks/home100-test-backup.yml
+      when: home100_target == 'test'
