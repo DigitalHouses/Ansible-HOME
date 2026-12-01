@@ -66,6 +66,23 @@
         fail_msg: HOME100_RUN_TASK99_WITH_MATCHING_PROFILE
       when: home100_action == 'create' or home100_target == 'test' or home100_profile | length > 0
 
+    - name: Read selected owner and administrator credentials
+      ansible.builtin.set_fact:
+        home100_owner_secret: "{{ (DH_HA_TEST_OWNER_PASSWORD | default('')) if home100_target == 'test' else (DH_HA_OWNER_PASSWORD | default('')) }}"
+        home100_admin_secret: "{{ (DH_HA_TEST_ADMIN_PASSWORD | default('')) if home100_target == 'test' else (DH_HA_ADMIN_PASSWORD | default('')) }}"
+      when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
+      no_log: true
+
+    - name: Require selected HAOS account credentials before changes
+      ansible.builtin.assert:
+        that:
+          - home100_owner_secret | length >= 8
+          - home100_admin_secret | length >= 8
+          - home100_owner_secret != home100_admin_secret
+        fail_msg: HOME100_RUN_TASK05_WITH_DISTINCT_OWNER_AND_ADMIN_PASSWORDS
+      when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
+      no_log: true
+
     - name: Register existing HOME PVE using pinned SSH identity
       ansible.builtin.add_host:
         name: home100_pve
@@ -100,6 +117,14 @@
   tasks:
     - name: Apply saved profile hostname and native mDNS
       ansible.builtin.include_tasks: ../tasks/home100-haos-discovery.yml
+      when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
+
+- name: "100 | Complete native HAOS onboarding"
+  hosts: home100_managed
+  gather_facts: false
+  tasks:
+    - name: Apply initial HAOS profile using native authenticated APIs
+      ansible.builtin.include_tasks: ../tasks/home100-haos-onboarding.yml
       when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
 
 - name: "100 | Configure native HAOS backup storage"
