@@ -126,6 +126,13 @@
       ansible.builtin.include_tasks: ../tasks/home100-haos-onboarding.yml
       when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
 
+- name: "100 | Configure native HAOS reverse proxy trust"
+  hosts: home100_managed
+  gather_facts: false
+  tasks:
+    - name: Enable trusted HOME PVE reverse proxy through native HTTP API
+      ansible.builtin.include_tasks: ../tasks/home100-haos-proxy.yml
+
 - name: "100 | Configure native HAOS backup storage"
   hosts: home100_production
   gather_facts: false

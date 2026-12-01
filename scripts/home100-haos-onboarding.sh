@@ -28,12 +28,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 cat > "$work/input"
-jq -e '.profile.owner_username != "serzhan_admin" and (.owner_password|length)>=8 and (.admin_password|length)>=8' "$work/input" >/dev/null
+mode=$(jq -r '.mode // "onboarding"' "$work/input")
+case "$mode" in
+  onboarding) jq -e '.profile.owner_username != "serzhan_admin" and (.owner_password|length)>=8 and (.admin_password|length)>=8' "$work/input" >/dev/null ;;
+  proxy_prepare|proxy_promote) jq -e '(.admin_password|length)>=8 and (.proxy|test("^[0-9]+(\\.[0-9]+){3}/32$"))' "$work/input" >/dev/null ;;
+  *) exit 1 ;;
+esac
 port=$(ha core info --raw-json | jq -er '.data.port')
 case "$port" in ''|*[!0-9]*) exit 1;; esac
 base="http://127.0.0.1:$port"
 client="$base/"
-owner=$(jq -er '.profile.owner_username' "$work/input")
+owner=$(jq -r '.profile.owner_username // ""' "$work/input")
 phase=status
 status=$(curl -sS --max-time 15 -o "$work/status" -w '%{http_code}' "$base/api/onboarding")
 if [ "$status" = 200 ]; then
@@ -113,6 +118,63 @@ ws() {
   wait_message "select(.id==$wsid and .type==\"result\")"
   jq -e '.success==true' "$work/reply" >/dev/null
 }
+if [ "$mode" != onboarding ]; then
+  phase=proxy_login
+  login admin
+  open_ws
+  phase=proxy_read
+  printf '{"type":"http/config"}' > "$work/command"
+  ws
+  cp "$work/reply" "$work/config"
+  proxy=$(jq -er '.proxy' "$work/input")
+  # Preserve every other confirmed setting. Only add the exact PVE /32.
+  jq --arg proxy "$proxy" '.result.stable | del(.created_at,.error,.error_message) | .use_x_forwarded_for=true | .trusted_proxies=((.trusted_proxies // []) + [$proxy] | unique) ' "$work/config" > "$work/desired"
+  jq -e '.server_port==80' "$work/desired" >/dev/null
+  if jq -e '.result.pending != null' "$work/config" >/dev/null; then
+    phase=proxy_pending
+    # Never replace or confirm an unrelated pending UI change.
+    jq -e --slurpfile desired "$work/desired" '(.result.pending|del(.created_at,.error,.error_message))==$desired[0] and .result.pending.error==null' "$work/config" >/dev/null
+    if [ "$mode" = proxy_promote ]; then
+      jq -e '.result.active_config_type=="pending"' "$work/config" >/dev/null
+      phase=proxy_promote
+      printf '{"type":"http/config/promote"}' > "$work/command"
+      ws
+      printf '{"type":"http/config"}' > "$work/command"
+      ws
+      jq -e --slurpfile desired "$work/desired" '.result.pending==null and .result.active_config_type=="stable" and (.result.stable|del(.created_at,.error,.error_message))==$desired[0]' "$work/reply" >/dev/null
+      close_ws
+      revoke
+      printf 'HOME100_PROXY=PASS changed=1\n'
+    else
+      close_ws
+      revoke
+      printf 'HOME100_PROXY=TRIAL changed=0\n'
+    fi
+    exit 0
+  fi
+  if jq -e --slurpfile desired "$work/desired" '(.result.stable|del(.created_at,.error,.error_message))==$desired[0]' "$work/config" >/dev/null; then
+    close_ws
+    revoke
+    printf 'HOME100_PROXY=PASS changed=0\n'
+    exit 0
+  fi
+  test "$mode" = proxy_prepare
+  phase=proxy_configure
+  jq '{type:"http/config/configure",config:.}' "$work/desired" > "$work/command"
+  ws
+  jq -e '.result.restart==true' "$work/reply" >/dev/null
+  close_ws
+  # Core may already have restarted; cleanup also tries revocation.
+  n=0
+  until curl -fsS --max-time 4 --data-urlencode "token@$work/refresh" "$base/auth/revoke" >/dev/null 2>&1; do
+    n=$((n+1))
+    test "$n" -lt 40
+    sleep 2
+  done
+  rm -f "$work/refresh" "$work/access" "$work/tokens"
+  printf 'HOME100_PROXY=TRIAL changed=1\n'
+  exit 0
+fi
 phase=owner_login
 if pending user; then
   phase=create_owner

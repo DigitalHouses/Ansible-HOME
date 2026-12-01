@@ -1,0 +1,123 @@
+---
+- name: Select HOME or TEST HTTP endpoint
+  ansible.builtin.set_fact:
+    home100_proxy_vmid: "{{ '2299' if home100_target == 'test' else '2222' }}"
+    home100_proxy_ip: "{{ home100_guest_ip if home100_target == 'test' else home100_ha_ip }}"
+    home100_proxy_cidr: "{{ ansible_host ~ '/32' }}"
+    home100_proxy_admin: "{{ (hostvars['runner'].DH_HA_TEST_ADMIN_PASSWORD | default('')) if home100_target == 'test' else (hostvars['runner'].DH_HA_ADMIN_PASSWORD | default('')) }}"
+  no_log: true
+
+- name: Check actual forwarded HTTP from the HOME PVE
+  ansible.builtin.uri:
+    url: "http://{{ home100_proxy_ip }}/"
+    headers:
+      X-Forwarded-For: 203.0.113.10
+      X-Forwarded-Proto: https
+    follow_redirects: none
+    status_code: [200, 400]
+    timeout: 10
+    use_proxy: false
+  register: proxy_before
+  changed_when: false
+
+- name: Require credentials only if native proxy configuration is needed
+  ansible.builtin.assert:
+    that: home100_proxy_admin | length >= 8
+    fail_msg: HOME100_PROXY_REQUIRES_TASK05_ADMIN_PASSWORD
+  when: proxy_before.status != 200
+
+- name: Stage or verify native HTTP settings using existing administrator
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - "{{ home100_proxy_vmid }}"
+      - --timeout
+      - '180'
+      - --pass-stdin
+      - '1'
+      - --
+      - /bin/sh
+      - -ec
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/home100-haos-onboarding.sh') }}"
+    stdin: "{{ {'mode': 'proxy_prepare', 'admin_password': home100_proxy_admin, 'proxy': home100_proxy_cidr} | to_json }}"
+    stdin_add_newline: false
+    expand_argument_vars: false
+  register: proxy_prepare
+  no_log: true
+  failed_when: false
+  changed_when: >-
+    proxy_prepare.rc == 0 and
+    (proxy_prepare.stdout | from_json).exitcode | default(1) == 0 and
+    'changed=1' in ((proxy_prepare.stdout | from_json)['out-data'] | default(''))
+  when: home100_proxy_admin | length >= 8
+
+- name: Confirm staging completed safely
+  ansible.builtin.assert:
+    that:
+      - proxy_prepare.rc == 0
+      - (proxy_prepare.stdout | from_json).exitcode | default(1) == 0
+      - "((proxy_prepare.stdout | from_json)['out-data'] | default('')) is search('HOME100_PROXY=(PASS|TRIAL)')"
+    fail_msg: HOME100_PROXY_PREPARE_FAILED (unrelated pending configuration is never replaced)
+  when: proxy_prepare is not skipped
+
+- name: Determine whether native pending config requires confirmation
+  ansible.builtin.set_fact:
+    home100_proxy_trial: "{{ proxy_prepare is not skipped and 'HOME100_PROXY=TRIAL' in ((proxy_prepare.stdout | from_json)['out-data'] | default('')) }}"
+
+- name: Verify direct and forwarded HTTP on port 80 before native promotion
+  ansible.builtin.uri:
+    url: "http://{{ home100_proxy_ip }}/"
+    headers:
+      X-Forwarded-For: 203.0.113.10
+      X-Forwarded-Proto: https
+    follow_redirects: none
+    status_code: 200
+    timeout: 5
+    use_proxy: false
+  register: proxy_after
+  until: proxy_after.status | default(0) == 200
+  retries: 30
+  delay: 5
+  changed_when: false
+
+- name: Promote only verified pending HTTP settings through native API
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - "{{ home100_proxy_vmid }}"
+      - --timeout
+      - '90'
+      - --pass-stdin
+      - '1'
+      - --
+      - /bin/sh
+      - -ec
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/home100-haos-onboarding.sh') }}"
+    stdin: "{{ {'mode': 'proxy_promote', 'admin_password': home100_proxy_admin, 'proxy': home100_proxy_cidr} | to_json }}"
+    stdin_add_newline: false
+    expand_argument_vars: false
+  register: proxy_promote
+  no_log: true
+  changed_when: true
+  failed_when: >-
+    proxy_promote.rc != 0 or
+    (proxy_promote.stdout | from_json).exitcode | default(1) != 0 or
+    'HOME100_PROXY=PASS' not in ((proxy_promote.stdout | from_json)['out-data'] | default(''))
+  when: home100_proxy_trial | bool
+
+- name: Confirm ordinary LAN HTTP after proxy configuration
+  ansible.builtin.uri:
+    url: "http://{{ home100_proxy_ip }}/"
+    follow_redirects: none
+    status_code: 200
+    timeout: 10
+    use_proxy: false
+  changed_when: false
+
+- name: Report verified Cloudflare origin readiness
+  ansible.builtin.debug:
+    msg: "HOME100_PROXY=PASS VM{{ home100_proxy_vmid }} http://{{ home100_proxy_ip }}/ trusted PVE {{ home100_proxy_cidr }} FORWARDED_HTTP=200"

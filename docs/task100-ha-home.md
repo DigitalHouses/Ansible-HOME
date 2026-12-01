@@ -23,3 +23,6 @@ Task 99 saves separate HOME / TEST profiles into native Semaphore Variable Group
 
 ### Native onboarding
 Task 100 uses the selected profile and task 05 secrets; initial owner through native onboarding REST, technical administrator via the native authenticated WebSocket API; separate credentials, no password rotation, no direct .storage writes, no extra packages. API traffic stays in the selected HAOS guest via QGA stdin. Existing production Update remains untouched. Both actual account login and four onboarding steps are verified. Backup integration for TEST is separate until the test share is prepared.
+
+### Native HTTP proxy and standard port
+HAOS HOME and TEST use native port 80. Task 100 uses the actual HOME PVE address as the narrow trusted proxy (/32), preserves all existing HTTP settings and trusted proxies, stages the change using Core HTTP WebSocket API, verifies forwarded HTTP from PVE, then promotes the verified pending config. Native Core restart occurs only when a configuration change is required; native automatic rollback protects an unconfirmed change. No Cloudflare route or tunnel is created by task 100; publishing and mTLS remain task 70. Existing production with working forwarded HTTP and no new administrator credential is not restarted. No direct .storage edits.
