@@ -324,6 +324,15 @@ tasks:
       - {name: DH_HA_LATITUDE, title: "Широта", type: "", target: "", required: true, values: []}
       - {name: DH_HA_LONGITUDE, title: "Долгота", type: "", target: "", required: true, values: []}
       - {name: DH_HA_ELEVATION, title: "Высота над уровнем моря, м", type: "", target: "", required: true, values: []}
+      - name: DH_HA_TELEMETRY_CONSENT
+        title: "DigitalHouses — согласие на передачу статистики (Telemetry Policy 3, https://github.com/DigitalHouses/dh-app-libraries)"
+        type: enum
+        target: ""
+        required: true
+        default_value: "no"
+        values:
+          - {name: "Не согласен", value: "no"}
+          - {name: "Согласен — активировать DH Apps", value: "yes"}
   - name: "100- HA HOME"
     playbook: playbooks/home-ha.yml
     description: "HAOS: Create — чистая установка в отсутствующую VM; Update — сохранить VM и проверить SMB Backups. TEST — изолированная VM2299 без подключения ресурсов HOME."
