@@ -1,0 +1,73 @@
+---
+- name: Configure initial native Core settings via QGA and WebSocket
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - "{{ '2299' if home100_target == 'test' else '2222' }}"
+      - --timeout
+      - '120'
+      - --pass-stdin
+      - '1'
+      - --
+      - /bin/sh
+      - -ec
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/home100-haos-onboarding.sh') }}"
+    stdin: >-
+      {{ {'mode': 'settings', 'admin_password': hostvars['runner'].home100_admin_secret,
+          'internal_url': 'http://' ~ home100_guest_ip ~ ':80',
+          'radius': 100, 'time_zone': 'Asia/Almaty'} | to_json }}
+    stdin_add_newline: false
+    expand_argument_vars: false
+  register: home100_settings
+  no_log: true
+  failed_when: false
+  changed_when: >-
+    home100_settings.rc == 0 and
+    (home100_settings.stdout | from_json).exitcode | default(1) == 0 and
+    'changed=1' in ((home100_settings.stdout | from_json)['out-data'] | default(''))
+
+- name: Verify native system settings result
+  ansible.builtin.assert:
+    that:
+      - home100_settings.rc == 0
+      - (home100_settings.stdout | from_json).exitcode | default(1) == 0
+      - "'HOME100_SETTINGS=PASS' in ((home100_settings.stdout | from_json)['out-data'] | default(''))"
+    fail_msg: >-
+      HOME100_SETTINGS_FAILED
+      {{ (((home100_settings.stdout | from_json)['out-data'] | default('')) | regex_search('HOME100_ONBOARDING=FAIL stage=[a-z_]+')) | default('transport_or_api_failure', true) if home100_settings.rc == 0 else 'transport_failure' }}
+    success_msg: HOME100_SETTINGS=PASS internal URL, radius 100m and Asia/Almaty
+
+- name: Ensure agreed app repositories using native Supervisor CLI
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - "{{ '2299' if home100_target == 'test' else '2222' }}"
+      - --timeout
+      - '180'
+      - --
+      - /bin/sh
+      - -ec
+      - |
+        changed=0
+        for repo in https://github.com/zigbee2mqtt/hassio-zigbee2mqtt https://github.com/DigitalHouses/home-assistant-apps; do
+          if ! ha store --raw-json | jq -e --arg repo "$repo" '.result=="ok" and any(.data.repositories[]; .source==$repo)' >/dev/null; then
+            ha store add "$repo" --raw-json | jq -e '.result=="ok"' >/dev/null
+            changed=1
+          fi
+          ha store --raw-json | jq -e --arg repo "$repo" '.result=="ok" and any(.data.repositories[]; .source==$repo)' >/dev/null
+        done
+        printf 'HOME100_REPOSITORIES=PASS changed=%s\n' "$changed"
+  register: home100_repositories
+  changed_when: "'changed=1' in ((home100_repositories.stdout | from_json)['out-data'] | default(''))"
+  failed_when: >-
+    home100_repositories.rc != 0 or
+    (home100_repositories.stdout | from_json).exitcode | default(1) != 0 or
+    'HOME100_REPOSITORIES=PASS' not in ((home100_repositories.stdout | from_json)['out-data'] | default(''))
+
+- name: Report verified app repositories
+  ansible.builtin.debug:
+    msg: HOME100_REPOSITORIES=PASS Zigbee2MQTT and DigitalHouses
