@@ -146,7 +146,9 @@
   gather_facts: false
   vars:
     home100_mount_name: "{{ 'Backups_test' if home100_target == 'test' else 'Backups' }}"
-    home100_share: "{{ 'Backups-test' if home100_target == 'test' else 'Backups' }}"
+    home100_share: "{{ 'Backups-ha-test' if home100_target == 'test' else 'Backups-ha' }}"
+    home100_backup_folder: "{{ 'ha-test' if home100_target == 'test' else 'ha' }}"
+    home100_legacy_share: "{{ 'Backups-test' if home100_target == 'test' else 'Backups' }}"
     home100_backup_vmid: "{{ '2299' if home100_target == 'test' else '2222' }}"
     home100_mount_transport: |
       set -eu
@@ -162,7 +164,7 @@
         trap 'rm -f "$payload"' EXIT HUP INT TERM
         cat > "$payload"
         printf 'header = "Authorization: Bearer %s"\n' "$token" |
-          curl -fsS --config - --max-time 180 -X POST -H 'Content-Type: application/json' \
+          curl -fsS --config - --max-time 180 -X "$1" -H 'Content-Type: application/json' \
           --data-binary "@$payload" "http://$ip$2"
       fi
   tasks:
@@ -175,9 +177,8 @@
         media_config.rc != 0 or
         ('name: mediaserver-' ~ home100_owner) not in media_config.stdout_lines
 
-    - name: Ensure separate TEST share through native Samba Usershare CLI
+    - name: Ensure target HAOS backup folder through native Samba Usershare CLI
       ansible.builtin.include_tasks: ../tasks/home100-test-share.yml
-      when: home100_target == 'test'
 
     - name: Read existing Supervisor mounts
       ansible.builtin.command:
@@ -197,6 +198,12 @@
             | selectattr('type', 'equalto', 'cifs') | selectattr('usage', 'equalto', 'backup')
             | selectattr('server', 'equalto', home100_media_ip)
             | selectattr('share', 'equalto', home100_share) | list }}
+        home100_legacy: >-
+          {{ ((mounts_before.stdout | from_json)['out-data'] | from_json).data.mounts
+            | selectattr('name', 'equalto', home100_mount_name)
+            | selectattr('type', 'equalto', 'cifs') | selectattr('usage', 'equalto', 'backup')
+            | selectattr('server', 'equalto', home100_media_ip)
+            | selectattr('share', 'equalto', home100_legacy_share) | list }}
       no_log: true
 
     - name: Refuse ambiguous or conflicting existing storage without replacing it
@@ -204,7 +211,9 @@
         that:
           - home100_matching | length <= 1
           - home100_target != 'test' or (home100_matching | length == 0 or home100_matching[0].name == home100_mount_name)
-          - home100_named | length == 0 or (home100_matching | length == 1 and home100_matching[0].name == home100_mount_name)
+          - home100_legacy | length <= 1
+          - (home100_matching | length + home100_legacy | length) <= 1
+          - home100_named | length == 0 or home100_legacy | length == 1 or (home100_matching | length == 1 and home100_matching[0].name == home100_mount_name)
         fail_msg: HOME100_EXISTING_STORAGE_CONFLICT
 
     - name: Reuse matching mount name or choose Backups
@@ -215,7 +224,7 @@
       ansible.builtin.assert:
         that: home100_effective_name is match('^[A-Za-z0-9_]+$')
 
-    - name: Connect missing Backup share
+    - name: Connect missing or migrate legacy Backup share
       when: home100_matching | length == 0
       block:
         - name: Read existing administrator credential from protected media record
@@ -280,9 +289,9 @@
             fail_msg: HOME100_MEDIA_ADMIN_CREDENTIAL_INVALID
           no_log: true
 
-        - name: Register Backup storage through native Supervisor API
+        - name: Register or migrate Backup storage through native Supervisor API
           ansible.builtin.command:
-            argv: [qm, guest, exec, "{{ home100_backup_vmid }}", --timeout, '210', --pass-stdin, '1', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, POST, /mounts]
+            argv: [qm, guest, exec, "{{ home100_backup_vmid }}", --timeout, '210', --pass-stdin, '1', --, /bin/sh, -ec, "{{ home100_mount_transport }}", sh, "{{ 'PUT' if home100_legacy | length == 1 else 'POST' }}", "{{ '/mounts/' ~ home100_mount_name if home100_legacy | length == 1 else '/mounts' }}"]
             stdin: >-
               {{ {'name': home100_mount_name, 'type': 'cifs', 'usage': 'backup',
                   'server': home100_media_ip, 'share': home100_share,
