@@ -1,11 +1,11 @@
 ---
-- name: Configure isolated TEST automatic backup
+- name: Configure initial native automatic backup
   ansible.builtin.command:
     argv:
       - qm
       - guest
       - exec
-      - '2299'
+      - "{{ home100_backup_vmid }}"
       - --timeout
       - '120'
       - --pass-stdin
@@ -14,27 +14,30 @@
       - /bin/sh
       - -ec
       - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/home100-haos-onboarding.sh') }}"
-    stdin: "{{ {'mode': 'test_backup', 'admin_password': hostvars['runner'].home100_admin_secret} | to_json }}"
+    stdin: >-
+      {{ {'mode': ('test_backup' if home100_target == 'test' else 'home_backup'),
+          'admin_password': hostvars['runner'].home100_admin_secret,
+          'backup_password': hostvars['runner'].home100_backup_secret | default('')} | to_json }}
     stdin_add_newline: false
     expand_argument_vars: false
-  register: home100_test_backup
+  register: home100_auto_backup
   no_log: true
   failed_when: false
   changed_when: >-
-    home100_test_backup.rc == 0 and
-    (home100_test_backup.stdout | from_json).exitcode | default(1) == 0 and
-    'changed=1' in ((home100_test_backup.stdout | from_json)['out-data'] | default(''))
-  when: home100_target == 'test'
+    home100_auto_backup.rc == 0 and
+    (home100_auto_backup.stdout | from_json).exitcode | default(1) == 0 and
+    'changed=1' in ((home100_auto_backup.stdout | from_json)['out-data'] | default(''))
+  when: home100_target == 'test' or home100_action == 'create'
 
-- name: Verify TEST automatic backup configuration
+- name: Verify native automatic backup configuration
   ansible.builtin.assert:
     that:
-      - home100_test_backup.rc == 0
-      - (home100_test_backup.stdout | from_json).exitcode | default(1) == 0
-      - "'HOME100_TEST_BACKUP=PASS' in ((home100_test_backup.stdout | from_json)['out-data'] | default(''))"
-      - "'SMB=PASS' in ((home100_test_backup.stdout | from_json)['out-data'] | default(''))"
+      - home100_auto_backup.rc == 0
+      - (home100_auto_backup.stdout | from_json).exitcode | default(1) == 0
+      - "'HOME100_BACKUP=PASS' in ((home100_auto_backup.stdout | from_json)['out-data'] | default(''))"
+      - "'SMB=PASS' in ((home100_auto_backup.stdout | from_json)['out-data'] | default(''))"
     fail_msg: >-
-      HOME100_TEST_BACKUP_FAILED
-      {{ (((home100_test_backup.stdout | from_json)['out-data'] | default('')) | regex_search('HOME100_ONBOARDING=FAIL stage=[a-z_]+')) | default('transport_or_api_failure', true) if home100_test_backup.rc == 0 else 'transport_failure' }}
-    success_msg: "{{ ((home100_test_backup.stdout | from_json)['out-data'] | trim) }}"
-  when: home100_target == 'test'
+      HOME100_BACKUP_FAILED
+      {{ (((home100_auto_backup.stdout | from_json)['out-data'] | default('')) | regex_search('HOME100_ONBOARDING=FAIL stage=[a-z_]+')) | default('transport_or_api_failure', true) if home100_auto_backup.rc == 0 else 'transport_failure' }}
+    success_msg: "{{ ((home100_auto_backup.stdout | from_json)['out-data'] | trim) }}"
+  when: home100_target == 'test' or home100_action == 'create'
