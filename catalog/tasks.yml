@@ -36,6 +36,7 @@ tasks:
       - {name: DH_INPUT_PVE_SNMP_PRIV_PASSWORD, title: "ИБП SNMP v3 — пароль шифрования (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
       - {name: DH_INPUT_HA_OWNER_PASSWORD, title: "HAOS HOME — пароль владельца (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
       - {name: DH_INPUT_HA_ADMIN_PASSWORD, title: "HAOS HOME — пароль serzhan_admin (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
+      - {name: DH_INPUT_HA_BACKUP_PASSWORD, title: "HAOS HOME — отдельный ключ шифрования backup (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
       - {name: DH_INPUT_HA_TEST_OWNER_PASSWORD, title: "HAOS TEST — пароль владельца (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
       - {name: DH_INPUT_HA_TEST_ADMIN_PASSWORD, title: "HAOS TEST — пароль serzhan_admin (пусто — оставить прежний)", type: secret, target: env, required: false, values: []}
   - name: "08-DEV Semaphore"
