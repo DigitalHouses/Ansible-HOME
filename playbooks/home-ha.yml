@@ -141,6 +141,37 @@
       ansible.builtin.include_tasks: ../tasks/home100-haos-settings.yml
       when: home100_profile | length > 0 and (home100_target == 'test' or home100_action == 'create')
 
+- name: "100 | Enable initial HAOS Packages"
+  hosts: home100_managed
+  gather_facts: false
+  tasks:
+    - name: Enable Packages using the narrow S26 exception
+      ansible.builtin.command:
+        argv:
+          - qm
+          - guest
+          - exec
+          - "{{ '2299' if home100_target == 'test' else '2222' }}"
+          - --timeout
+          - '300'
+          - --
+          - /bin/sh
+          - -ec
+          - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/home100-haos-packages.sh') }}"
+        expand_argument_vars: false
+      register: home100_packages
+      changed_when: "'changed=1' in ((home100_packages.stdout | from_json)['out-data'] | default(''))"
+      failed_when: >-
+        home100_packages.rc != 0 or
+        (home100_packages.stdout | from_json).exitcode | default(1) != 0 or
+        'HOME100_PACKAGES=PASS' not in ((home100_packages.stdout | from_json)['out-data'] | default(''))
+      when: home100_target == 'test' or home100_action == 'create'
+
+    - name: Report verified Packages
+      ansible.builtin.debug:
+        msg: "{{ (home100_packages.stdout | from_json)['out-data'] | trim }}"
+      when: home100_target == 'test' or home100_action == 'create'
+
 - name: "100 | Configure native HAOS backup storage"
   hosts: home100_managed
   gather_facts: false
