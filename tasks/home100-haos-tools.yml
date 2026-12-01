@@ -34,6 +34,15 @@
           test "$n" -lt 30
           sleep 5
         done
+        if ! ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.ingress_panel==true' >/dev/null; then
+          token=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' hassio_cli | sed -n 's/^SUPERVISOR_TOKEN=//p')
+          ip=$(docker inspect --format '{{(index .NetworkSettings.Networks "hassio").IPAddress}}' hassio_supervisor)
+          test -n "$token" && test -n "$ip"
+          printf 'header = "Authorization: Bearer %s"\n' "$token" |
+            curl -fsS --config - --max-time 30 -H 'Content-Type: application/json' --data '{"ingress_panel":true}' "http://$ip/apps/$app/options" | jq -e '.result=="ok"' >/dev/null
+          changed=1
+        fi
+        ha apps info "$app" --raw-json | jq -e '.result=="ok" and .data.state=="started" and .data.ingress_panel==true' >/dev/null
         printf 'HOME100_APP=PASS %s changed=%s\n' "$app" "$changed"
       - sh
       - "{{ item }}"
