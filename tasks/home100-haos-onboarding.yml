@@ -1,0 +1,40 @@
+---
+- name: Apply HAOS onboarding via QGA and local Core API
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - "{{ '2299' if home100_target == 'test' else '2222' }}"
+      - --timeout
+      - '240'
+      - --pass-stdin
+      - '1'
+      - --
+      - /bin/sh
+      - -ec
+      - "{{ lookup('ansible.builtin.file', playbook_dir ~ '/../scripts/home100-haos-onboarding.sh') }}"
+    stdin: >-
+      {{ {'profile': home100_profile,
+          'owner_password': hostvars['runner'].home100_owner_secret,
+          'admin_password': hostvars['runner'].home100_admin_secret} | to_json }}
+    stdin_add_newline: false
+    expand_argument_vars: false
+  register: onboarding_result
+  no_log: true
+  failed_when: false
+  changed_when: >-
+    onboarding_result.rc == 0 and
+    (onboarding_result.stdout | from_json).exitcode | default(1) == 0 and
+    'changed=1' in ((onboarding_result.stdout | from_json)['out-data'] | default(''))
+
+- name: Confirm native onboarding and accounts
+  ansible.builtin.assert:
+    that:
+      - onboarding_result.rc == 0
+      - (onboarding_result.stdout | from_json).exitcode | default(1) == 0
+      - "'HOME100_ONBOARDING=PASS' in ((onboarding_result.stdout | from_json)['out-data'] | default(''))"
+    fail_msg: >-
+      HOME100_ONBOARDING_FAILED
+      {{ ((onboarding_result.stdout | from_json)['out-data'] | default('') | regex_search('HOME100_ONBOARDING=FAIL stage=[a-z_]+')) | default('transport_or_api_failure', true) if onboarding_result.rc == 0 else 'transport_failure' }}
+    success_msg: HOME100_ONBOARDING=PASS owner and technical administrator verified
