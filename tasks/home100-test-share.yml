@@ -1,0 +1,54 @@
+---
+- name: Prepare isolated TEST-only SMB share with native Samba usershare CLI
+  ansible.builtin.command:
+    argv:
+      - qm
+      - guest
+      - exec
+      - '2223'
+      - --timeout
+      - '60'
+      - --
+      - /bin/sh
+      - -ec
+      - |
+        owner="$1"
+        share=Backups-test
+        path="/$owner-pool/backups-test"
+        changed=0
+        test "$(testparm -s --parameter-name='usershare max shares' 2>/dev/null)" -gt 0
+        if testparm -s --section-name="$share" >/dev/null 2>&1; then
+          echo HOME100_TEST_STATIC_SHARE_CONFLICT
+          exit 1
+        fi
+        server=$(testparm -s --parameter-name='netbios name' 2>/dev/null)
+        test -n "$server"
+        acl="$server\\${owner}_admin:F"
+        info=$(net usershare info "$share")
+        if [ -z "$info" ]; then
+          if [ ! -e "$path" ] && [ ! -L "$path" ]; then
+            mkdir -m 0770 "$path"
+            chgrp backup_group "$path"
+            chmod 2770 "$path"
+          fi
+          test -d "$path" && test ! -L "$path"
+          test "$(stat -c '%U:%G:%a' "$path")" = root:backup_group:2770
+          net usershare add "$share" "$path" 'Isolated HAOS TEST backups' "$acl" guest_ok=n
+          changed=1
+        fi
+        test -d "$path" && test ! -L "$path"
+        test "$(stat -c '%U:%G:%a' "$path")" = root:backup_group:2770
+        info=$(net usershare info "$share")
+        printf '%s\n' "$info" | grep -Fx "path=$path" >/dev/null
+        printf '%s\n' "$info" | grep -Fxi 'guest_ok=n' >/dev/null
+        actual=$(printf '%s\n' "$info" | sed -n 's/^usershare_acl=//p' | sed 's/,$//')
+        test "$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$acl" | tr '[:upper:]' '[:lower:]')"
+        printf 'HOME100_TEST_SHARE=PASS changed=%s\n' "$changed"
+      - sh
+      - "{{ home100_owner }}"
+  register: home100_test_share
+  changed_when: "'changed=1' in ((home100_test_share.stdout | from_json)['out-data'] | default(''))"
+  failed_when: >-
+    home100_test_share.rc != 0 or
+    (home100_test_share.stdout | from_json).exitcode | default(1) != 0 or
+    'HOME100_TEST_SHARE=PASS' not in ((home100_test_share.stdout | from_json)['out-data'] | default(''))
