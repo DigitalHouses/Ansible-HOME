@@ -293,7 +293,7 @@ tasks:
     description: "CT1224: Debian 13, PostgreSQL 17, homeassistant UTF8, postgres и SSH dh_recorder из №05; создать если отсутствует, сохранить данные"
   - name: "36-Uptime Kuma HOME"
     playbook: playbooks/home-uptime.yml
-    description: "CT1237: Uptime Kuma; создаёт отсутствующий LXC, сохраняет существующие мониторы и настройки"
+    description: "CT1227: Uptime Kuma; создаёт отсутствующий LXC, сохраняет существующие мониторы и настройки"
 
   - name: "37-HAOS PostgreSQL Recorder"
     playbook: playbooks/home-haos-recorder.yml
