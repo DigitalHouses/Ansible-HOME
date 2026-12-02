@@ -168,9 +168,36 @@
     - name: Allow only HAOS and HOME Uptime to authenticate to the dedicated DB
       ansible.builtin.command:
         argv: [pct, exec, "{{ home_lxc_id }}", --, sh, -c, "cat >> /etc/postgresql/{{ home35_pg_version }}/main/pg_hba.conf"]
-        stdin: "\n# DH_HOME_HBA\nhost homeassistant postgres {{ home_lxc_ip.rsplit('.', 1)[0] }}.222/32 scram-sha-256\nhost homeassistant postgres {{ home_lxc_ip.rsplit('.', 1)[0] }}.237/32 scram-sha-256\n"
+        stdin: "\n# DH_HOME_HBA\nhost homeassistant postgres {{ home_lxc_ip.rsplit('.', 1)[0] }}.222/32 scram-sha-256\nhost homeassistant postgres {{ home_lxc_ip.rsplit('.', 1)[0] }}.227/32 scram-sha-256\n"
       changed_when: true
       when: home35_hba.rc != 0
+
+    - name: Migrate only the legacy managed Uptime authentication rule
+      ansible.builtin.command:
+        argv:
+          - pct
+          - exec
+          - "{{ home_lxc_id }}"
+          - --
+          - sh
+          - -ec
+          - |
+            old="$1"
+            new="$2"
+            file="$3"
+            if grep -Fxq "$old" "$file" || ! grep -Fxq "$new" "$file"; then
+              tmp=$(mktemp)
+              trap 'rm -f "$tmp"' EXIT
+              awk -v old="$old" -v new="$new" '$0==old {next} $0==new {if(seen++) next} {print} END {if(!seen) print new}' "$file" > "$tmp"
+              cat "$tmp" > "$file"
+              echo changed
+            fi
+          - sh
+          - "host homeassistant postgres {{ home_lxc_ip.rsplit('.', 1)[0] }}.237/32 scram-sha-256"
+          - "host homeassistant postgres {{ home_lxc_ip.rsplit('.', 1)[0] }}.227/32 scram-sha-256"
+          - "/etc/postgresql/{{ home35_pg_version }}/main/pg_hba.conf"
+      register: home35_uptime_hba
+      changed_when: "'changed' in home35_uptime_hba.stdout_lines"
 
     - name: Ensure HAOS can connect to the PostgreSQL maintenance database
       ansible.builtin.command:
@@ -223,7 +250,7 @@
     - name: Reload PostgreSQL authentication after adding HAOS maintenance access
       ansible.builtin.command:
         argv: [pct, exec, "{{ home_lxc_id }}", --, systemctl, reload, "postgresql@{{ home35_pg_version }}-main.service"]
-      when: home35_maintenance_hba.changed
+      when: home35_maintenance_hba.changed or home35_uptime_hba.changed
       changed_when: true
 
     - name: Require native PostgreSQL service readiness
