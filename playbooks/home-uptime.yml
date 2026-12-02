@@ -54,9 +54,9 @@
           -o UserKnownHostsFile=/var/lib/semaphore/.ssh/known_hosts
         home36_site_id: "{{ home36_site.id }}"
         home36_owner_slug: "{{ home36_site.owner_slug }}"
-        home_lxc_id: "1237"
+        home_lxc_id: "1227"
         home_lxc_hostname: "{{ 'uptime-' ~ (lookup('ansible.builtin.file', '/etc/digitalhouses/site-id') | trim) }}"
-        home_lxc_ip: "{{ pve.ipv4.rsplit('.', 1)[0] ~ '.237' }}"
+        home_lxc_ip: "{{ pve.ipv4.rsplit('.', 1)[0] ~ '.227' }}"
         home_lxc_cores: "1"
         home_lxc_memory: "1024"
         home_lxc_swap: "512"
