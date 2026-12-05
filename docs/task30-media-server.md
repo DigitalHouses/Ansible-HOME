@@ -260,7 +260,7 @@ Filestash static binary официально доступен по `downloads.fi
 CORE Media — **.243/VM2243**. Подсеть — своя у каждого объекта.
 Например, у владельца `192.168.11.223`, у клиента с сетью
 `192.168.22.0/24` — `192.168.22.223`.
-Полная таблица S24 в [ANSIBLE_STANDARDS.md](../ANSIBLE_STANDARDS.md).
+Полная таблица S24 в [ANSIBLE_STANDARDS.md](https://github.com/DigitalHouses/Ansible-DEV/blob/main/docs/standards/NATIVE_TOOLS_STANDARD.md#s24-addressing-and-ids).
 
 В HOME Semaphore №30 поле `DH_MEDIA_IP` по умолчанию равно **`223`**.
 №30 теперь рассчитывает `.223/VM2223` **даже если старый site manifest
